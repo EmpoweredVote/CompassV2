@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { serializeCompassFragment } from "./CompassContext";
+import { storeReturnUrl, readStoredReturnUrl, RETURN_URL_KEY } from "../lib/returnUrl";
 
 /**
  * Persistent thin banner shown at the top of CompassV2 when a guest arrives
@@ -8,7 +9,7 @@ import { serializeCompassFragment } from "./CompassContext";
  * Clicking "Return to profile" navigates back to Essentials with the
  * current compass data appended as a #compass= URL fragment.
  */
-const SESSION_KEY = "essentials_return_url";
+const SESSION_KEY = RETURN_URL_KEY;
 
 export default function ReturnBanner() {
   const [returnUrl] = useState(() => {
@@ -16,15 +17,17 @@ export default function ReturnBanner() {
     const params = new URLSearchParams(window.location.search);
     const fromUrl = params.get("return");
     if (fromUrl) {
-      sessionStorage.setItem(SESSION_KEY, fromUrl);
+      // Only an https empowered.vote address is kept (lib/returnUrl.js says why). A bad
+      // value is dropped, and an earlier good one in storage still stands.
+      const safe = storeReturnUrl(fromUrl);
       // Strip ?return= from URL to keep things clean
       const url = new URL(window.location.href);
       url.searchParams.delete("return");
       history.replaceState(null, "", url.pathname + url.search + url.hash);
-      return fromUrl;
+      if (safe) return safe;
     }
     // Fall back to sessionStorage — survives HelpGuard redirects & navigation
-    return sessionStorage.getItem(SESSION_KEY) || "";
+    return readStoredReturnUrl();
   });
   const [dismissed, setDismissed] = useState(false);
 

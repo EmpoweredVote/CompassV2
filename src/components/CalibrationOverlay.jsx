@@ -39,6 +39,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { DARK_THEME, LIGHT_THEME } from "../lib/calibrationTheme";
 import CoachMark from "./CoachMark";
 import { motion, AnimatePresence } from "framer-motion";
+import { readStoredReturnUrl } from "../lib/returnUrl";
 
 const STORAGE_KEY = "calibration_progress";
 const MAX_TOPICS = 8;
@@ -840,7 +841,7 @@ export default function CalibrationOverlay({ onComplete, onSkip, resumeMode = fa
   };
 
   // Offset overlay when ReturnBanner is visible (fixed z-[60] above us)
-  const hasReturnBanner = !!sessionStorage.getItem("essentials_return_url");
+  const hasReturnBanner = !!readStoredReturnUrl();
   const overlayTop = hasReturnBanner ? "top-9" : "top-0";
 
   const { isDark, toggle: toggleDark } = useTheme();
