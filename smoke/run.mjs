@@ -1338,7 +1338,7 @@ const scenarios = [
     // the server here without a new key per run, and new keys pile up on the
     // shared account until it hits the lens cap — while removing them is the
     // soft delete the note above forbids.
-    async run(b, baseUrl) {
+    async run(b, baseUrl, tamper = null) {
       const creds = loadCredentials();
       if (!creds) throw new Skip("no SMOKE_EMAIL / SMOKE_PASSWORD available");
       const token = await login(creds);
@@ -1382,6 +1382,26 @@ const scenarios = [
       // Record from here, so the log holds the sign-in's traffic and nothing
       // earlier. Then sign in the way every other authed scenario does.
       await b.recordNetwork();
+      // TEMPORARY TAMPERS — one fault each, to watch each gate go red.
+      if (tamper === "fail-put" || tamper === "fail-get") {
+        const want = tamper === "fail-put" ? "PUT" : "GET";
+        b.on("Fetch.requestPaused", ({ requestId, request }) => {
+          if (request.method === want) b.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
+          else b.send("Fetch.continueRequest", { requestId });
+        });
+        await b.send("Fetch.enable", { patterns: [{ urlPattern: "*/compass/my-lenses*", requestStage: "Request" }] });
+      }
+      if (tamper === "clear-early") {
+        await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+          const real = window.fetch;
+          window.fetch = function (url, opts) {
+            if (opts && opts.method === 'PUT' && String(url).includes('/compass/my-lenses')) {
+              localStorage.removeItem('customLenses');
+            }
+            return real.apply(this, arguments);
+          };
+        })()` });
+      }
       await b.evaluate(`localStorage.setItem('ev_token', ${JSON.stringify(token)})`);
       await b.send("Page.navigate", { url: `${baseUrl}/results` });
 
@@ -1450,6 +1470,30 @@ const scenarios = [
 
       // Deliberately no cleanup. See the note above the scenario.
       return `promotion PUT answered 200 before the local copy was cleared; u_smoke1 kept for ${creds.email}`;
+    },
+  },
+
+  {
+    name: "TAMPER-fail-get",
+    sharedAccount: true,
+    async run(b, baseUrl) {
+      return scenarios.find((s) => s.name === "guest-lenses-promote-on-sign-in").run(b, baseUrl, "fail-get");
+    },
+  },
+
+  {
+    name: "TAMPER-fail-put",
+    sharedAccount: true,
+    async run(b, baseUrl) {
+      return scenarios.find((s) => s.name === "guest-lenses-promote-on-sign-in").run(b, baseUrl, "fail-put");
+    },
+  },
+
+  {
+    name: "TAMPER-clear-early",
+    sharedAccount: true,
+    async run(b, baseUrl) {
+      return scenarios.find((s) => s.name === "guest-lenses-promote-on-sign-in").run(b, baseUrl, "clear-early");
     },
   },
 

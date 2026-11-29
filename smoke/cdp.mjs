@@ -190,10 +190,18 @@ export async function launch({ port = 9222 } = {}) {
   // browser issued them, with the answer (or the failure) attached when it
   // arrives. Most scenarios never look, so Network stays off by default.
   const network = [];
+  const listeners = new Map(); // TEMPORARY (tamper commit): CDP event hooks
+  const on = (method, fn) => {
+    if (!listeners.has(method)) listeners.set(method, []);
+    listeners.get(method).push(fn);
+  };
   const byRequestId = new Map();
 
   ws.addEventListener("message", (event) => {
     const msg = JSON.parse(event.data);
+    if (msg.method && listeners.has(msg.method)) {
+      for (const fn of listeners.get(msg.method)) fn(msg.params);
+    }
     if (msg.id && pending.has(msg.id)) {
       pending.get(msg.id)(msg);
       pending.delete(msg.id);
@@ -336,6 +344,6 @@ export async function launch({ port = 9222 } = {}) {
 
   return {
     evaluate, navigate, waitFor, send, pageErrors, consoleErrors, close, sleep,
-    network, recordNetwork,
+    network, recordNetwork, on,
   };
 }
