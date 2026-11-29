@@ -1413,8 +1413,14 @@ const scenarios = [
         `the guest's lens was never cleared from local storage within 20s of sign-in; ` +
           `promotion PUTs seen: ${describe(puts)}`
       );
+      // Whole milliseconds on both sides. The page's Date.now() is floored to the
+      // millisecond and the answer time derived from CDP is not, so a clear in
+      // the same millisecond as the answer (…164 against …164.4) read as "before"
+      // and failed a correct run (CI run 46279569209). Flooring costs nothing in
+      // power: a clear made before the answer is made before the request has had
+      // its round trip, hundreds of ms earlier (measured 283 and 358 ms in CI).
       const accepted = puts.find(
-        (r) => r.status === 200 && r.answeredWall !== null && r.answeredWall <= clearedAt
+        (r) => r.status === 200 && r.answeredWall !== null && Math.floor(r.answeredWall) <= clearedAt
       );
       assert(
         accepted,
