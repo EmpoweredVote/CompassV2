@@ -1318,13 +1318,26 @@ const scenarios = [
     // delete that is immediately undone still counts. The only version of this
     // scenario that does not trip the gate is one that never deletes.
     //
-    // ▶ SO THE FIXTURE IS NOW PERMANENT AND THE ASSERTION CARRIES THE PROOF.
-    // `u_smoke1` is created once and overwritten by every later run. What makes
-    // the assertion mean something is the per-run nonce in its NAME: a promotion
-    // that silently does not write leaves the PREVIOUS run's name sitting there,
-    // and this fails. Asserting on the topic ids could not do that job —
-    // `topics.slice(0, 8)` is deterministic, so two runs choose the same eight
-    // and a no-op promotion would read as a pass.
+    // ▶ SO THE FIXTURE IS PERMANENT, AND THE SCENARIO PROVES THE REQUEST, NOT THE NAME.
+    // `u_smoke1` is created once and kept. What this scenario proves is the part
+    // only a browser can prove: on sign-in the app SENT the promotion PUT, the
+    // server ANSWERED it 200, and only THEN did the local copy go. It reads that
+    // from the browser's own network log, through CDP.
+    //
+    // 🔴 IT DOES NOT, AND CANNOT, ASSERT THAT THE SERVER'S `u_smoke1` TOOK THE
+    // GUEST'S NAME. #157 tried: it planted a guest `u_smoke1` with a per-run name
+    // and asserted the server carried it. That can never pass once `u_smoke1`
+    // exists, because `mergeLensSets` keeps the SERVER copy on a shared key — on
+    // purpose, so a stale browser copy cannot overwrite the account. #157's own
+    // run passed only because `u_smoke1` happened to be soft-deleted at that
+    // moment; every run after it failed (diagnosed 2026-11-28). Do not put that
+    // check back.
+    //
+    // ▶ "A LOCAL-ONLY GUEST LENS IS APPENDED" IS COVERED BY THE UNIT TESTS, in
+    // src/lib/userLenses.test.js (`mergeLensSets`). It cannot be checked against
+    // the server here without a new key per run, and new keys pile up on the
+    // shared account until it hits the lens cap — while removing them is the
+    // soft delete the note above forbids.
     async run(b, baseUrl) {
       const creds = loadCredentials();
       if (!creds) throw new Skip("no SMOKE_EMAIL / SMOKE_PASSWORD available");
@@ -1334,17 +1347,6 @@ const scenarios = [
       const topics = await fetchTopics(baseUrl, 8);
       const chosen = topics.slice(0, 8).map((t) => t.id);
 
-      // The nonce. Seconds alone are not enough: two runs in the same second
-      // would collide and the no-op case would pass, which is the one case this
-      // name exists to catch.
-      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const promotedName = `Promoted lens ${stamp}`;
-
-      // What the account held BEFORE this run, so the failure message can say
-      // whether we are looking at a stale lens or at nothing at all.
-      const before = await getServerLenses(token);
-      const staleName = before.find((l) => l.key === "u_smoke1")?.name ?? null;
-
       await b.navigate(`${baseUrl}/results`, { settleMs: 4000 });
       await b.evaluate(`(() => {
         localStorage.clear();
@@ -1352,37 +1354,88 @@ const scenarios = [
         localStorage.setItem('selectedTopics', ${JSON.stringify(JSON.stringify(chosen))});
         localStorage.setItem('calibration_completed', 'true');
         localStorage.setItem('customLenses', JSON.stringify([{
-          key: 'u_smoke1', name: ${JSON.stringify(promotedName)},
-          topicIds: ${JSON.stringify(JSON.stringify(chosen))} && JSON.parse(${JSON.stringify(JSON.stringify(chosen))}),
+          key: 'u_smoke1', name: 'Smoke promotion lens',
+          topicIds: JSON.parse(${JSON.stringify(JSON.stringify(chosen))}),
           visibility: 'private',
         }]));
       })()`);
 
-      // Sign in the way every other authed scenario does.
+      // Record from here, so the log holds the sign-in's traffic and nothing
+      // earlier. Then sign in the way every other authed scenario does.
+      await b.recordNetwork();
       await b.evaluate(`localStorage.setItem('ev_token', ${JSON.stringify(token)})`);
-      await b.navigate(`${baseUrl}/results`, { settleMs: 14000 });
+      await b.send("Page.navigate", { url: `${baseUrl}/results` });
 
-      const server = await getServerLenses(token);
-      const promoted = server.find((l) => l.key === "u_smoke1");
+      const isPromotionPut = (r) => r.method === "PUT" && /\/compass\/my-lenses(\?|$)/.test(r.url);
+
+      // Watch the local copy and the network together. The first moment the
+      // local copy is gone, a PUT answered 200 must already be in the log —
+      // that is "cleared only after the server confirmed", read in order.
+      const deadline = Date.now() + 20000;
+      let clearedWith = null;
+      while (Date.now() < deadline) {
+        let local;
+        try {
+          local = await b.evaluate(`localStorage.getItem('customLenses')`);
+        } catch {
+          await b.sleep(100); // the page is mid-navigation
+          continue;
+        }
+        if (local === null) {
+          clearedWith = b.network.filter(isPromotionPut).map((r) => ({ ...r }));
+          break;
+        }
+        await b.sleep(100);
+      }
+
+      const puts = b.network.filter(isPromotionPut);
+      const describe = (list) =>
+        JSON.stringify(list.map((r) => ({ status: r.status, failed: r.failed })));
+
       assert(
-        promoted?.name === promotedName,
-        promoted
-          ? `u_smoke1 on the server is named ${JSON.stringify(promoted.name)}, not this run's ` +
-            `${JSON.stringify(promotedName)}. ` +
-            (promoted.name === staleName
-              ? `That is EXACTLY the name it carried before this run, so the promotion PUT never ` +
-                `reached the server — the guest's lens was dropped on sign-in.`
-              : `Another run may have written in between; CI serialises smoke jobs, a local ` +
-                `\`npm run smoke\` is outside that lock.`)
-          : `u_smoke1 is missing from the server entirely; got ` +
-            `${JSON.stringify(server.map((l) => l.key))}`
+        puts.length > 0,
+        "no PUT to /compass/my-lenses after sign-in: the app never tried to promote the guest's lens"
+      );
+      assert(
+        clearedWith !== null,
+        `the guest's lens was never cleared from local storage within 20s of sign-in; ` +
+          `promotion PUTs seen: ${describe(puts)}`
+      );
+      assert(
+        clearedWith.some((r) => r.status === 200),
+        `the local copy was cleared before any promotion PUT was answered 200; ` +
+          `at that moment the log held ${describe(clearedWith)}`
       );
 
-      const local = await b.evaluate(`localStorage.getItem('customLenses')`);
-      assert(local === null, `guest lenses were not cleared after promotion (still ${local})`);
+      // What was sent. Promotion is a merge, a superset of both sides, so it
+      // must carry `u_smoke1` and must never ask the server to delete anything —
+      // a delete is a removal event, which is what trips `lens durability`.
+      const accepted = clearedWith.find((r) => r.status === 200);
+      let body;
+      try {
+        body = JSON.parse(accepted.postData || "null");
+      } catch {
+        body = null;
+      }
+      assert(body && Array.isArray(body.lenses), `promotion PUT body was unreadable: ${accepted.postData}`);
+      assert(
+        body.lenses.some((l) => l.key === "u_smoke1"),
+        `promotion PUT did not carry u_smoke1; it sent ${JSON.stringify(body.lenses.map((l) => l.key))}`
+      );
+      assert(
+        Array.isArray(body.delete_keys) && body.delete_keys.length === 0,
+        `promotion PUT asked the server to delete ${JSON.stringify(body.delete_keys)}`
+      );
+
+      // And the account still holds it.
+      const server = await getServerLenses(token);
+      assert(
+        server.some((l) => l.key === "u_smoke1"),
+        `u_smoke1 is missing from the server after promotion; got ${JSON.stringify(server.map((l) => l.key))}`
+      );
 
       // Deliberately no cleanup. See the note above the scenario.
-      return `promoted u_smoke1 as ${JSON.stringify(promotedName)} for ${creds.email}`;
+      return `promotion PUT answered 200 before the local copy was cleared; u_smoke1 kept for ${creds.email}`;
     },
   },
 
