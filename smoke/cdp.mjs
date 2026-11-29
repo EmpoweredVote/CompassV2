@@ -207,8 +207,12 @@ export async function launch({ port = 9222 } = {}) {
         postData: r.postData ?? null,
         status: null,
         failed: null,
-        at: Date.now(),
-        answeredAt: null,
+        // Browser-clock times, epoch ms. `wallTime` is the browser's own clock at
+        // send; the answer's time is derived from CDP's monotonic timestamps, so
+        // both can be compared with a Date.now() taken inside the page.
+        sentWall: msg.params.wallTime * 1000,
+        sentMono: msg.params.timestamp,
+        answeredWall: null,
       };
       network.push(entry);
       byRequestId.set(msg.params.requestId, entry);
@@ -218,7 +222,7 @@ export async function launch({ port = 9222 } = {}) {
       const entry = byRequestId.get(msg.params.requestId);
       if (entry) {
         entry.status = msg.params.response.status;
-        entry.answeredAt = Date.now();
+        entry.answeredWall = entry.sentWall + (msg.params.timestamp - entry.sentMono) * 1000;
       }
       return;
     }
@@ -226,7 +230,7 @@ export async function launch({ port = 9222 } = {}) {
       const entry = byRequestId.get(msg.params.requestId);
       if (entry) {
         entry.failed = msg.params.errorText || "failed";
-        entry.answeredAt = Date.now();
+        entry.answeredWall = entry.sentWall + (msg.params.timestamp - entry.sentMono) * 1000;
       }
       return;
     }

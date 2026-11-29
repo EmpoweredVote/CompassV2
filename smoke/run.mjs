@@ -1360,6 +1360,25 @@ const scenarios = [
         }]));
       })()`);
 
+      // Note, inside the page, the moment `customLenses` is removed — by the
+      // browser's own clock, so it can be set against the network log's times.
+      // Polling from here instead would miss an early clear whenever the server
+      // answered between two polls.
+      await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+        const KEY = '__smoke_customLenses_cleared_at';
+        const note = () => { if (!sessionStorage.getItem(KEY)) sessionStorage.setItem(KEY, String(Date.now())); };
+        const remove = Storage.prototype.removeItem;
+        const clear = Storage.prototype.clear;
+        Storage.prototype.removeItem = function (k) {
+          if (this === localStorage && k === 'customLenses' && localStorage.getItem(k) !== null) note();
+          return remove.apply(this, arguments);
+        };
+        Storage.prototype.clear = function () {
+          if (this === localStorage && localStorage.getItem('customLenses') !== null) note();
+          return clear.apply(this, arguments);
+        };
+      })()` });
+
       // Record from here, so the log holds the sign-in's traffic and nothing
       // earlier. Then sign in the way every other authed scenario does.
       await b.recordNetwork();
@@ -1368,25 +1387,18 @@ const scenarios = [
 
       const isPromotionPut = (r) => r.method === "PUT" && /\/compass\/my-lenses(\?|$)/.test(r.url);
 
-      // Watch the local copy and the network together. The first moment the
-      // local copy is gone, a PUT answered 200 must already be in the log —
-      // that is "cleared only after the server confirmed", read in order.
-      const deadline = Date.now() + 20000;
-      let clearedWith = null;
-      while (Date.now() < deadline) {
-        let local;
-        try {
-          local = await b.evaluate(`localStorage.getItem('customLenses')`);
-        } catch {
-          await b.sleep(100); // the page is mid-navigation
-          continue;
-        }
-        if (local === null) {
-          clearedWith = b.network.filter(isPromotionPut).map((r) => ({ ...r }));
-          break;
-        }
-        await b.sleep(100);
+      let clearedAt = null;
+      try {
+        clearedAt = Number(
+          await b.waitFor(
+            `localStorage.getItem('customLenses') === null && sessionStorage.getItem('__smoke_customLenses_cleared_at')`,
+            { timeoutMs: 20000, label: "the guest's lens to be cleared after sign-in" }
+          )
+        );
+      } catch {
+        // reported below, with what the network log saw
       }
+      await b.sleep(500); // let the last CDP events land
 
       const puts = b.network.filter(isPromotionPut);
       const describe = (list) =>
@@ -1397,20 +1409,22 @@ const scenarios = [
         "no PUT to /compass/my-lenses after sign-in: the app never tried to promote the guest's lens"
       );
       assert(
-        clearedWith !== null,
+        clearedAt !== null,
         `the guest's lens was never cleared from local storage within 20s of sign-in; ` +
           `promotion PUTs seen: ${describe(puts)}`
       );
+      const accepted = puts.find(
+        (r) => r.status === 200 && r.answeredWall !== null && r.answeredWall <= clearedAt
+      );
       assert(
-        clearedWith.some((r) => r.status === 200),
-        `the local copy was cleared before any promotion PUT was answered 200; ` +
-          `at that moment the log held ${describe(clearedWith)}`
+        accepted,
+        `the local copy was cleared before any promotion PUT was answered 200: cleared at ` +
+          `${clearedAt}, PUTs ${JSON.stringify(puts.map((r) => ({ status: r.status, failed: r.failed, sent: Math.round(r.sentWall), answered: r.answeredWall && Math.round(r.answeredWall) })))}`
       );
 
       // What was sent. Promotion is a merge, a superset of both sides, so it
       // must carry `u_smoke1` and must never ask the server to delete anything —
       // a delete is a removal event, which is what trips `lens durability`.
-      const accepted = clearedWith.find((r) => r.status === 200);
       let body;
       try {
         body = JSON.parse(accepted.postData || "null");
