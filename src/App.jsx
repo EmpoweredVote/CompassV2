@@ -16,6 +16,7 @@ import AdminDashboard from "./components/admin/AdminDashboard";
 import HowItWorks from "./pages/HowItWorks";
 import FullCalibration from "./pages/FullCalibration";
 import CombinedPage from "./pages/CombinedPage";
+import { storeReturnUrl } from "./lib/returnUrl";
 
 // Routes that should bypass the calibration guard
 const GUARD_BYPASS = ["/help", "/how-it-works", "/login", "/register", "/admin", "/401", "/results", "/library", "/calibrate"];
@@ -34,7 +35,7 @@ function HelpGuard({ children }) {
     const params = new URLSearchParams(window.location.search);
     const returnUrl = params.get("return");
     if (returnUrl) {
-      sessionStorage.setItem("essentials_return_url", returnUrl);
+      storeReturnUrl(returnUrl); // checked: lib/returnUrl.js
     }
     // Same for ?calibrate=, and for the same reason. This redirect unmounts the
     // route before CombinedPage renders, so the lens-arrival handler there never
