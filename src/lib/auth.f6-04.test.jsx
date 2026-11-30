@@ -4,7 +4,7 @@
 // (`/api/auth/session`).
 //
 // Each start-up test plants a recognisable token in every place the old code
-// could get one (both storage areas, the `#access_token=` sign-in hand-off, the
+// could get one (both storage areas, a `#access_token=` in the address, the
 // session reply) and then reads EVERY value in both storage areas. The first
 // assertion of the first test is the positive control: the scan does see a
 // planted value.
@@ -127,15 +127,20 @@ describe("Compass keeps the access token out of browser storage (audit F6-04)", 
     expect(sessionStorage.getItem("ev_token")).toBeNull();
   });
 
-  it("takes the sign-in hand-off from the address, clears it, and stores nothing", async () => {
+  it("refuses a token in the address (audit F6-05)", async () => {
     window.history.replaceState(null, "", `/results#access_token=${SECRET}`);
     routes.unshift((url) => (url.endsWith("/auth/session") ? reply(401) : undefined));
 
     const auth = await mount();
     await flush(40);
 
-    expect(ctx.isLoggedIn).toBe(true);
-    expect(auth.getToken()).toBe(SECRET);
+    expect(ctx.authChecking).toBe(false);
+    expect(ctx.isLoggedIn).toBe(false);
+    expect(auth.getToken()).toBeNull();
+    const sentSecret = vi
+      .mocked(fetch)
+      .mock.calls.some(([, init]) => JSON.stringify(init?.headers ?? {}).includes(SECRET));
+    expect(sentSecret).toBe(false);
     expect(window.location.hash).toBe("");
     expect(holdsSecret()).toBe(false);
   });

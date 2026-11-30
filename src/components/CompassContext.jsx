@@ -479,8 +479,9 @@ export function CompassProvider({ children }) {
   }, [writeIns]);
 
   // Check auth state on mount. The access token lives in memory only (audit
-  // F6-04): initAuth() takes a `#access_token=` hand-off or asks the httpOnly
-  // session cookie, once, shared with every apiFetch/publicFetch. Then verify
+  // F6-04): initAuth() asks the httpOnly session cookie only (a `#access_token=`
+  // in the address is stripped, never used: audit F6-05), once, shared with
+  // every apiFetch/publicFetch. Then verify
   // with /account/me. Uses publicFetch so a stale/expired token falls back to
   // guest mode instead of redirecting.
   // authChecking stays true until ALL code paths (token-present, SSO success,
