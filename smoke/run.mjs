@@ -1328,13 +1328,26 @@ const scenarios = [
     // delete that is immediately undone still counts. The only version of this
     // scenario that does not trip the gate is one that never deletes.
     //
-    // ▶ SO THE FIXTURE IS NOW PERMANENT AND THE ASSERTION CARRIES THE PROOF.
-    // `u_smoke1` is created once and overwritten by every later run. What makes
-    // the assertion mean something is the per-run nonce in its NAME: a promotion
-    // that silently does not write leaves the PREVIOUS run's name sitting there,
-    // and this fails. Asserting on the topic ids could not do that job —
-    // `topics.slice(0, 8)` is deterministic, so two runs choose the same eight
-    // and a no-op promotion would read as a pass.
+    // ▶ SO THE FIXTURE IS PERMANENT, AND THE SCENARIO PROVES THE REQUEST, NOT THE NAME.
+    // `u_smoke1` is created once and kept. What this scenario proves is the part
+    // only a browser can prove: on sign-in the app SENT the promotion PUT, the
+    // server ANSWERED it 200, and only THEN did the local copy go. It reads that
+    // from the browser's own network log, through CDP.
+    //
+    // 🔴 IT DOES NOT, AND CANNOT, ASSERT THAT THE SERVER'S `u_smoke1` TOOK THE
+    // GUEST'S NAME. #157 tried: it planted a guest `u_smoke1` with a per-run name
+    // and asserted the server carried it. That can never pass once `u_smoke1`
+    // exists, because `mergeLensSets` keeps the SERVER copy on a shared key — on
+    // purpose, so a stale browser copy cannot overwrite the account. #157's own
+    // run passed only because `u_smoke1` happened to be soft-deleted at that
+    // moment; every run after it failed (diagnosed 2026-11-28). Do not put that
+    // check back.
+    //
+    // ▶ "A LOCAL-ONLY GUEST LENS IS APPENDED" IS COVERED BY THE UNIT TESTS, in
+    // src/lib/userLenses.test.js (`mergeLensSets`). It cannot be checked against
+    // the server here without a new key per run, and new keys pile up on the
+    // shared account until it hits the lens cap — while removing them is the
+    // soft delete the note above forbids.
     async run(b, baseUrl) {
       const creds = loadCredentials();
       if (!creds) throw new Skip("no SMOKE_EMAIL / SMOKE_PASSWORD available");
@@ -1344,17 +1357,6 @@ const scenarios = [
       const topics = await fetchTopics(baseUrl, 8);
       const chosen = topics.slice(0, 8).map((t) => t.id);
 
-      // The nonce. Seconds alone are not enough: two runs in the same second
-      // would collide and the no-op case would pass, which is the one case this
-      // name exists to catch.
-      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const promotedName = `Promoted lens ${stamp}`;
-
-      // What the account held BEFORE this run, so the failure message can say
-      // whether we are looking at a stale lens or at nothing at all.
-      const before = await getServerLenses(token);
-      const staleName = before.find((l) => l.key === "u_smoke1")?.name ?? null;
-
       await b.navigate(`${baseUrl}/results`, { settleMs: 4000 });
       await b.evaluate(`(() => {
         localStorage.clear();
@@ -1362,36 +1364,110 @@ const scenarios = [
         localStorage.setItem('selectedTopics', ${JSON.stringify(JSON.stringify(chosen))});
         localStorage.setItem('calibration_completed', 'true');
         localStorage.setItem('customLenses', JSON.stringify([{
-          key: 'u_smoke1', name: ${JSON.stringify(promotedName)},
-          topicIds: ${JSON.stringify(JSON.stringify(chosen))} && JSON.parse(${JSON.stringify(JSON.stringify(chosen))}),
+          key: 'u_smoke1', name: 'Smoke promotion lens',
+          topicIds: JSON.parse(${JSON.stringify(JSON.stringify(chosen))}),
           visibility: 'private',
         }]));
       })()`);
 
-      // Sign in the way every other authed scenario does.
-      await navigateSignedIn(b, `${baseUrl}/results`, token, { settleMs: 14000 });
+      // Note, inside the page, the moment `customLenses` is removed — by the
+      // browser's own clock, so it can be set against the network log's times.
+      // Polling from here instead would miss an early clear whenever the server
+      // answered between two polls.
+      await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+        const KEY = '__smoke_customLenses_cleared_at';
+        const note = () => { if (!sessionStorage.getItem(KEY)) sessionStorage.setItem(KEY, String(Date.now())); };
+        const remove = Storage.prototype.removeItem;
+        const clear = Storage.prototype.clear;
+        Storage.prototype.removeItem = function (k) {
+          if (this === localStorage && k === 'customLenses' && localStorage.getItem(k) !== null) note();
+          return remove.apply(this, arguments);
+        };
+        Storage.prototype.clear = function () {
+          if (this === localStorage && localStorage.getItem('customLenses') !== null) note();
+          return clear.apply(this, arguments);
+        };
+      })()` });
 
-      const server = await getServerLenses(token);
-      const promoted = server.find((l) => l.key === "u_smoke1");
+      // Record from here, so the log holds the sign-in's traffic and nothing
+      // earlier. Then sign in the way every other authed scenario does (the
+      // `#access_token=` hand-off; a token in localStorage signs nobody in since
+      // #167). The seeded storage and the injected recorder both survive the
+      // about:blank hop, and the short settle leaves the waiting to waitFor.
+      await b.recordNetwork();
+      await navigateSignedIn(b, `${baseUrl}/results`, token, { settleMs: 2000 });
+
+      const isPromotionPut = (r) => r.method === "PUT" && /\/compass\/my-lenses(\?|$)/.test(r.url);
+
+      let clearedAt = null;
+      try {
+        clearedAt = Number(
+          await b.waitFor(
+            `localStorage.getItem('customLenses') === null && sessionStorage.getItem('__smoke_customLenses_cleared_at')`,
+            { timeoutMs: 20000, label: "the guest's lens to be cleared after sign-in" }
+          )
+        );
+      } catch {
+        // reported below, with what the network log saw
+      }
+      await b.sleep(500); // let the last CDP events land
+
+      const puts = b.network.filter(isPromotionPut);
+      const describe = (list) =>
+        JSON.stringify(list.map((r) => ({ status: r.status, failed: r.failed })));
+
       assert(
-        promoted?.name === promotedName,
-        promoted
-          ? `u_smoke1 on the server is named ${JSON.stringify(promoted.name)}, not this run's ` +
-            `${JSON.stringify(promotedName)}. ` +
-            (promoted.name === staleName
-              ? `That is EXACTLY the name it carried before this run, so the promotion PUT never ` +
-                `reached the server — the guest's lens was dropped on sign-in.`
-              : `Another run may have written in between; CI serialises smoke jobs, a local ` +
-                `\`npm run smoke\` is outside that lock.`)
-          : `u_smoke1 is missing from the server entirely; got ` +
-            `${JSON.stringify(server.map((l) => l.key))}`
+        puts.length > 0,
+        "no PUT to /compass/my-lenses after sign-in: the app never tried to promote the guest's lens"
+      );
+      assert(
+        clearedAt !== null,
+        `the guest's lens was never cleared from local storage within 20s of sign-in; ` +
+          `promotion PUTs seen: ${describe(puts)}`
+      );
+      // Whole milliseconds on both sides. The page's Date.now() is floored to the
+      // millisecond and the answer time derived from CDP is not, so a clear in
+      // the same millisecond as the answer (…164 against …164.4) read as "before"
+      // and failed a correct run (CI run 46279569209). Flooring costs nothing in
+      // power: a clear made before the answer is made before the request has had
+      // its round trip, hundreds of ms earlier (measured 283 and 358 ms in CI).
+      const accepted = puts.find(
+        (r) => r.status === 200 && r.answeredWall !== null && Math.floor(r.answeredWall) <= clearedAt
+      );
+      assert(
+        accepted,
+        `the local copy was cleared before any promotion PUT was answered 200: cleared at ` +
+          `${clearedAt}, PUTs ${JSON.stringify(puts.map((r) => ({ status: r.status, failed: r.failed, sent: Math.round(r.sentWall), answered: r.answeredWall && Math.round(r.answeredWall) })))}`
       );
 
-      const local = await b.evaluate(`localStorage.getItem('customLenses')`);
-      assert(local === null, `guest lenses were not cleared after promotion (still ${local})`);
+      // What was sent. Promotion is a merge, a superset of both sides, so it
+      // must carry `u_smoke1` and must never ask the server to delete anything —
+      // a delete is a removal event, which is what trips `lens durability`.
+      let body;
+      try {
+        body = JSON.parse(accepted.postData || "null");
+      } catch {
+        body = null;
+      }
+      assert(body && Array.isArray(body.lenses), `promotion PUT body was unreadable: ${accepted.postData}`);
+      assert(
+        body.lenses.some((l) => l.key === "u_smoke1"),
+        `promotion PUT did not carry u_smoke1; it sent ${JSON.stringify(body.lenses.map((l) => l.key))}`
+      );
+      assert(
+        Array.isArray(body.delete_keys) && body.delete_keys.length === 0,
+        `promotion PUT asked the server to delete ${JSON.stringify(body.delete_keys)}`
+      );
+
+      // And the account still holds it.
+      const server = await getServerLenses(token);
+      assert(
+        server.some((l) => l.key === "u_smoke1"),
+        `u_smoke1 is missing from the server after promotion; got ${JSON.stringify(server.map((l) => l.key))}`
+      );
 
       // Deliberately no cleanup. See the note above the scenario.
-      return `promoted u_smoke1 as ${JSON.stringify(promotedName)} for ${creds.email}`;
+      return `promotion PUT answered 200 before the local copy was cleared; u_smoke1 kept for ${creds.email}`;
     },
   },
 
