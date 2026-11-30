@@ -370,21 +370,41 @@ const placeWriteInByKeyboard = async (b, slotsUp, { settleMs = 1300 } = {}) => {
  * Call it immediately before the assertion that would otherwise lie. It is
  * cheap — one GET — and it can only fire when the seed really has gone.
  */
-// Sign the page in the way production does: the sign-in page hands the access
-// token over in the address (`#access_token=`), and the app keeps it in memory
-// only (security audit F6-04). Storage is no longer read, so a token planted
-// in localStorage would sign nobody in.
+// Sign the page in the way production does since audit F6-05: by the
+// httpOnly session cookie. The app restores sign-in from that cookie with
+// `GET /api/auth/session`; it no longer accepts a token in the address
+// (`#access_token=`), because a link carrying someone else's token would sign
+// the visitor into that account.
 //
-// about:blank first: navigating from /calibrate to /calibrate#access_token=…
-// changes only the fragment, which does not reload the page, so the app would
-// never read the hand-off. Storage seeded before this call survives it.
+// The browser logs in itself, through the dev server's `/api` proxy, so it
+// holds the cookie exactly as a person's browser would. ev-ui's
+// `liveApiProxy` rewrites the API's `.empowered.vote` cookie so localhost can
+// store it. The page first loads a small same-origin JSON response, so the
+// login runs on the dev server's origin without booting the app signed out.
+// Storage seeded before this call survives it (same origin).
 //
-// ⚠ The token lives in that page's memory. Any later b.navigate() in the same
-// scenario is a fresh page load and starts signed OUT (the smoke browser holds
-// no session cookie); call this again instead.
-const navigateSignedIn = async (b, url, token, { settleMs = 10000 } = {}) => {
-  await b.navigate("about:blank", { settleMs: 200 });
-  await b.navigate(`${url}#access_token=${encodeURIComponent(token)}`, { settleMs });
+// The cookie stays for the rest of the scenario: a later b.navigate() is
+// signed in too. Each scenario has its own browser profile, so it does not
+// leak into the next one.
+const navigateSignedIn = async (b, url, creds, { settleMs = 10000 } = {}) => {
+  const { origin } = new URL(url);
+  await b.navigate(`${origin}${API}/topics`, { settleMs: 500 });
+  const status = await b.evaluate(`fetch('/api/auth/login', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: ${JSON.stringify(JSON.stringify({ email: creds.email, password: creds.password }))},
+  }).then((r) => r.status)`);
+  assert(status === 200, `browser sign-in through the /api proxy answered ${status}, not 200`);
+  const session = await b.evaluate(
+    `fetch('/api/auth/session', { credentials: 'same-origin' }).then((r) => r.status)`
+  );
+  assert(
+    session === 200,
+    `signed in, but the session check answered ${session}: the browser did not keep the ` +
+      `cookie. ev-ui's liveApiProxy must strip its Domain and Secure flags for localhost.`
+  );
+  await b.navigate(url, { settleMs });
 };
 
 const seedStillOnServer = async (token, seeded) => {
@@ -1050,7 +1070,7 @@ const scenarios = [
         localStorage.clear();
         localStorage.setItem('answers', JSON.stringify({ ${JSON.stringify(strayTopic.short_title)}: 4 }));
       })()`);
-      await navigateSignedIn(b, `${baseUrl}/calibrate`, token, { settleMs: 12000 });
+      await navigateSignedIn(b, `${baseUrl}/calibrate`, creds, { settleMs: 12000 });
 
       const local = await b.evaluate(`JSON.parse(localStorage.getItem('answers') || '{}')`);
       const count = Object.keys(local).length;
@@ -1086,7 +1106,7 @@ const scenarios = [
 
       await b.navigate(`${baseUrl}/calibrate`, { settleMs: 4000 });
       await b.evaluate(`localStorage.clear()`);
-      await navigateSignedIn(b, `${baseUrl}/calibrate`, token, { settleMs: 10000 });
+      await navigateSignedIn(b, `${baseUrl}/calibrate`, creds, { settleMs: 10000 });
       await b.waitFor(`${STANCE_BUTTONS}.length > 0`, { label: "stance buttons" });
 
       for (let i = 0; i < 3; i++) {
@@ -1125,7 +1145,7 @@ const scenarios = [
 
       await b.navigate(`${baseUrl}/calibrate`, { settleMs: 4000 });
       await b.evaluate(`localStorage.clear()`);
-      await navigateSignedIn(b, `${baseUrl}/calibrate`, token, { settleMs: 10000 });
+      await navigateSignedIn(b, `${baseUrl}/calibrate`, creds, { settleMs: 10000 });
       await b.waitFor(`${STANCE_BUTTONS}.length > 0`, { label: "stance buttons" });
 
       const { topic } = await giveWriteInAnswer(b, TEXT);
@@ -1404,11 +1424,11 @@ const scenarios = [
 
       // Record from here, so the log holds the sign-in's traffic and nothing
       // earlier. Then sign in the way every other authed scenario does (the
-      // `#access_token=` hand-off; a token in localStorage signs nobody in since
-      // #167). The seeded storage and the injected recorder both survive the
-      // about:blank hop, and the short settle leaves the waiting to waitFor.
+      // session cookie; see navigateSignedIn). The seeded storage and the
+      // injected recorder both survive the hop through the JSON page, and the
+      // short settle leaves the waiting to waitFor.
       await b.recordNetwork();
-      await navigateSignedIn(b, `${baseUrl}/results`, token, { settleMs: 2000 });
+      await navigateSignedIn(b, `${baseUrl}/results`, creds, { settleMs: 2000 });
 
       const isPromotionPut = (r) => r.method === "PUT" && /\/compass\/my-lenses(\?|$)/.test(r.url);
 
