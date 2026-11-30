@@ -6,15 +6,18 @@
  * name any site and that site would receive the answers; a `javascript:` value would be run by
  * the browser inside this page. (ev-cto security audit 2026-12, finding F6-01.)
  *
- * So a return address is used only if it is an https address on empowered.vote or one of its
- * subdomains — the same rule the accounts app applies to `?redirect=`
- * (ev-accounts app/src/lib/redirect.ts). Anything else is dropped, never repaired.
+ * So a return address is used only if its origin is one of EV's own apps, named one by one in
+ * evAppOrigins.js — the same list the accounts app applies to `?redirect=` (ev-accounts
+ * app/src/lib/redirect.ts) and the broker applies to messages. Any other *.empowered.vote
+ * subdomain is refused too (F6-02, founder decision 2026-11-29). Anything else is dropped,
+ * never repaired.
  *
  * Every read goes through this file. Do not read `?return=` or the storage key directly.
  */
+import { EV_APP_ORIGINS } from "./evAppOrigins";
+
 export const RETURN_URL_KEY = "essentials_return_url";
 
-const TRUSTED_HOST = "empowered.vote";
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1"]);
 
 /**
@@ -37,7 +40,7 @@ export function safeReturnUrl(raw, { allowLocal = import.meta.env.DEV } = {}) {
   if (!raw.startsWith(`${url.protocol}//${url.host}`)) return "";
   if (url.username || url.password) return "";
   const host = url.hostname;
-  if (url.protocol === "https:" && (host === TRUSTED_HOST || host.endsWith(`.${TRUSTED_HOST}`))) return raw;
+  if (url.protocol === "https:" && EV_APP_ORIGINS.includes(url.origin)) return raw;
   if (allowLocal && (url.protocol === "http:" || url.protocol === "https:") && LOCAL_HOSTS.has(host)) return raw;
   return "";
 }
