@@ -4,7 +4,7 @@ import { reset } from "@empoweredvote/analytics";
 import { useCompass } from "../components/CompassContext";
 import { useTheme } from "../ThemeProvider";
 import ReturnBanner from "./ReturnBanner";
-import { apiFetch, getToken, clearToken, API_BASE } from "../lib/auth";
+import { apiFetch, signOut } from "../lib/auth";
 import { isWriteIn } from "../lib/writeIn";
 
 function Layout({ children }) {
@@ -14,19 +14,9 @@ function Layout({ children }) {
   const { topics, selectedTopics, setSelectedTopics, activeLensKey, answers, setAnswers, writeIns, setWriteIns, invertedSpokes, setInvertedSpokes, clearCompassEverywhere, isLoggedIn, isAdmin, username, userId, setIsLoggedIn, authChecking, setCompassVersion } = useCompass();
 
   const logout = async () => {
-    try {
-      const token = getToken();
-      await fetch(`${API_BASE}/auth/logout`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-      });
-    } catch {
-      // Network error — clear local state anyway
-    }
-    clearToken();
+    // Clears the session cookie, then the in-memory token (audit F6-04).
+    // Never throws: offline, local state is cleared anyway.
+    await signOut();
     localStorage.removeItem("compareUser");
     localStorage.removeItem("invertedSpokes");
     localStorage.removeItem("selectedTopics");
