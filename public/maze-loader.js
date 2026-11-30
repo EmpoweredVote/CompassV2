@@ -4,13 +4,13 @@
   var s, t, u, v;
   try {
     t = m.sessionStorage.getItem('maze-us');
-  } catch (err) {}
+  } catch { /* storage unavailable: carry on without it */ }
 
   if (!t) {
     t = new Date().getTime();
     try {
       m.sessionStorage.setItem('maze-us', t);
-    } catch (err) {}
+    } catch { /* storage unavailable: carry on without it */ }
   }
 
   u = document.currentScript || (function () {
