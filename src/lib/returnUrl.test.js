@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { safeReturnUrl, storeReturnUrl, readStoredReturnUrl, RETURN_URL_KEY } from "./returnUrl";
+import { EV_APP_ORIGINS } from "./evAppOrigins";
 
 describe("safeReturnUrl", () => {
   it.each([
@@ -23,6 +24,11 @@ describe("safeReturnUrl", () => {
     ["a data address", "data:text/html,<script>alert(1)</script>"],
     ["plain http on an EV host", "http://essentials.empowered.vote/results"],
     ["a lookalike host that only ends with the letters", "https://notempowered.vote/"],
+    // F6-02 (founder decision 2026-11-29): only EV's apps, named one by one.
+    ["framer.empowered.vote, which Framer hosts, not EV", "https://framer.empowered.vote/"],
+    ["an EV subdomain that is not on the named list", "https://new-thing.empowered.vote/"],
+    ["a deep subdomain", "https://a.b.empowered.vote/"],
+    ["a listed host on another port", "https://essentials.empowered.vote:8443/results"],
     ["an EV name used as a subdomain of another site", "https://essentials.empowered.vote.evil.example/"],
     ["an EV name in the user part", "https://essentials.empowered.vote@evil.example/"],
     ["a protocol-relative address", "//evil.example/"],
@@ -75,5 +81,19 @@ describe("storeReturnUrl / readStoredReturnUrl", () => {
     sessionStorage.setItem(RETURN_URL_KEY, "https://evil.example/");
     expect(readStoredReturnUrl()).toBe("");
     expect(sessionStorage.getItem(RETURN_URL_KEY)).toBeNull();
+  });
+});
+
+describe("the named list (F6-02)", () => {
+  it("keeps an address on every listed app", () => {
+    expect(EV_APP_ORIGINS.length).toBeGreaterThan(20);
+    for (const origin of EV_APP_ORIGINS) expect(safeReturnUrl(`${origin}/x`)).toBe(`${origin}/x`);
+  });
+
+  it("names https origins only, with no path, port or wildcard", () => {
+    for (const origin of EV_APP_ORIGINS) {
+      expect(origin).toMatch(/^https:\/\/([a-z0-9-]+\.)?empowered\.vote$/);
+    }
+    expect(EV_APP_ORIGINS).not.toContain("https://framer.empowered.vote");
   });
 });

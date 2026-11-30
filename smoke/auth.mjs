@@ -30,7 +30,10 @@ export function loadCredentials() {
     : null;
 }
 
-/** Log in and return the bearer token the app stores as `ev_token`. */
+/**
+ * Log in and return the bearer token. The app keeps it in memory only (audit
+ * F6-04); hand it over with `navigateSignedIn` in run.mjs (`#access_token=`).
+ */
 export async function login({ email, password }) {
   const res = await fetch(`${API}/auth/login`, {
     method: "POST",

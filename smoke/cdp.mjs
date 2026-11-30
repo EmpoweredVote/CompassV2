@@ -186,12 +186,52 @@ export async function launch({ port = 9222 } = {}) {
   // is only reported, since third-party scripts routinely log noise.
   const pageErrors = [];
   const consoleErrors = [];
+  // Filled only after `recordNetwork()`: one entry per request, in the order the
+  // browser issued them, with the answer (or the failure) attached when it
+  // arrives. Most scenarios never look, so Network stays off by default.
+  const network = [];
+  const byRequestId = new Map();
 
   ws.addEventListener("message", (event) => {
     const msg = JSON.parse(event.data);
     if (msg.id && pending.has(msg.id)) {
       pending.get(msg.id)(msg);
       pending.delete(msg.id);
+      return;
+    }
+    if (msg.method === "Network.requestWillBeSent") {
+      const r = msg.params.request;
+      const entry = {
+        method: r.method,
+        url: r.url,
+        postData: r.postData ?? null,
+        status: null,
+        failed: null,
+        // Browser-clock times, epoch ms. `wallTime` is the browser's own clock at
+        // send; the answer's time is derived from CDP's monotonic timestamps, so
+        // both can be compared with a Date.now() taken inside the page.
+        sentWall: msg.params.wallTime * 1000,
+        sentMono: msg.params.timestamp,
+        answeredWall: null,
+      };
+      network.push(entry);
+      byRequestId.set(msg.params.requestId, entry);
+      return;
+    }
+    if (msg.method === "Network.responseReceived") {
+      const entry = byRequestId.get(msg.params.requestId);
+      if (entry) {
+        entry.status = msg.params.response.status;
+        entry.answeredWall = entry.sentWall + (msg.params.timestamp - entry.sentMono) * 1000;
+      }
+      return;
+    }
+    if (msg.method === "Network.loadingFailed") {
+      const entry = byRequestId.get(msg.params.requestId);
+      if (entry) {
+        entry.failed = msg.params.errorText || "failed";
+        entry.answeredWall = entry.sentWall + (msg.params.timestamp - entry.sentMono) * 1000;
+      }
       return;
     }
     if (msg.method === "Runtime.exceptionThrown") {
@@ -284,5 +324,18 @@ export async function launch({ port = 9222 } = {}) {
     unreleasedProfiles.add(profile);
   };
 
-  return { evaluate, navigate, waitFor, send, pageErrors, consoleErrors, close, sleep };
+  /**
+   * Start recording requests into `network`. Call it just before the action
+   * under test, so the log holds that action's traffic and nothing earlier.
+   */
+  const recordNetwork = async () => {
+    // A CORS preflight is answered by the network service, not by the page,
+    // and shows up as its own OPTIONS entry. Callers filter by method.
+    await send("Network.enable", { maxPostDataSize: 65536 });
+  };
+
+  return {
+    evaluate, navigate, waitFor, send, pageErrors, consoleErrors, close, sleep,
+    network, recordNetwork,
+  };
 }

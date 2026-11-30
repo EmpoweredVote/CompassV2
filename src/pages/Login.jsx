@@ -1,13 +1,13 @@
 import { useEffect } from "react";
-import { AUTH_HUB_URL } from "../lib/auth";
+import { loginUrl } from "../lib/auth";
 
 function Login() {
   useEffect(() => {
     const returnTo = new URLSearchParams(window.location.search).get("return")
       || window.location.origin + "/results";
-    window.location.replace(
-      `${AUTH_HUB_URL}/login?redirect=${encodeURIComponent(returnTo)}`
-    );
+    // The real sign-in page in production; the local copy (/dev-sign-in) in
+    // dev, because the real one never sends anyone back to localhost.
+    window.location.replace(loginUrl(returnTo));
   }, []);
   return null;
 }

@@ -1,70 +1,111 @@
+import {
+  accountsApiBase,
+  createAccessTokenHolder,
+  purgeStoredTokens,
+  takeHashToken,
+  signOutSession,
+} from '@empoweredvote/ev-ui/session';
+
 // In dev mode (vite dev server), use a relative /api path so requests are
 // proxied through Vite to the production API — bypassing CORS. See
 // vite.config.js for the proxy config and COMPASSV2-INTEGRATION.md for the
 // rationale. In production builds (`vite build`), talk to the prod API
-// directly via the absolute URL.
-export const API_BASE = import.meta.env.DEV
-  ? '/api'
-  : 'https://accounts-api.empowered.vote/api';
+// directly via the absolute URL (https://accounts-api.empowered.vote/api).
+export const API_BASE = accountsApiBase(import.meta.env.DEV);
 
-export const TOKEN_KEY = 'ev_token';
 export const AUTH_HUB_URL = 'https://accounts.empowered.vote';
 
+/**
+ * ⚠ THE ACCESS TOKEN IS KEPT IN MEMORY ONLY (security audit F6-04).
+ *
+ * It used to live in localStorage as `ev_token`, where any script on the page
+ * could copy it. The accounts API keeps the session in an httpOnly cookie that
+ * no script can read, and `/api/auth/session` trades it for a fresh token. So
+ * this page asks the cookie on load, on a 401 and every 60s while signed in
+ * (CompassContext), and stores nothing.
+ *
+ * Local dev: the `/api` proxy in vite.config.js stores that cookie for
+ * localhost, and "Sign in" opens the local copy of the sign-in page
+ * (`/dev-sign-in`, src/main.jsx). No setup.
+ */
+export const LEGACY_TOKEN_KEYS = ['ev_token'];
+
+export const session = createAccessTokenHolder({ apiBase: API_BASE });
+
+let ready = null;
+
+/**
+ * Start-up, once per page: delete what older builds stored, take a
+ * `#access_token=` hand-off from the sign-in page, otherwise ask the cookie.
+ * Every caller shares the one check. Resolves to 'authenticated',
+ * 'signed_out' or 'unavailable' (the accounts API could not be reached; that
+ * does NOT sign the visitor out).
+ */
+export function initAuth() {
+  ready ??= (async () => {
+    purgeStoredTokens(LEGACY_TOKEN_KEYS);
+    const handed = takeHashToken();
+    if (handed) {
+      session.set(handed);
+      return 'authenticated';
+    }
+    return (await session.refresh()).status;
+  })();
+  return ready;
+}
+
+/** For tests: forget the start-up check and the token. */
+export function resetAuthForTests() {
+  ready = null;
+  session.clear();
+}
+
 export function getToken() {
-  return localStorage.getItem(TOKEN_KEY);
+  return session.get();
 }
 
 export function clearToken() {
-  localStorage.removeItem(TOKEN_KEY);
+  session.clear();
 }
 
 export function setToken(token) {
-  localStorage.setItem(TOKEN_KEY, token);
+  session.set(token);
 }
 
-export function extractHashToken() {
-  const hash = window.location.hash;
-  if (!hash.includes('access_token=')) return null;
-  const params = new URLSearchParams(hash.substring(1));
-  const token = params.get('access_token');
-  if (!token) return null;
-  window.history.replaceState(null, '', window.location.pathname + window.location.search);
-  setToken(token);
-  return token;
+/** The sign-in page: the real one in production, the local copy in dev. */
+export function loginUrl(returnUrl = window.location.href) {
+  const redirectParam = encodeURIComponent(returnUrl);
+  return import.meta.env.DEV
+    ? `/dev-sign-in?redirect=${redirectParam}`
+    : `${AUTH_HUB_URL}/login?redirect=${redirectParam}`;
 }
 
 export function redirectToLogin(returnUrl = window.location.href) {
-  const redirectParam = encodeURIComponent(returnUrl);
-  window.location.href = `${AUTH_HUB_URL}/login?redirect=${redirectParam}`;
+  window.location.href = loginUrl(returnUrl);
 }
 
-// Silent access-token refresh (matches empowered-vote-app / validation-quests).
-// The WorkOS refresh token lives in the httpOnly ev_wos_session cookie on
-// .empowered.vote; GET /auth/session mints a fresh short-lived access token from
-// it. Concurrent 401s share ONE refresh (single-flight) so we never replay the
-// rotating refresh token more than WorkOS's grace window allows.
-//   - resolves to a new access token on success (also stored)
-//   - resolves to null when the session is TERMINALLY over (401 invalid_grant)
-//   - REJECTS on a transient failure (503/5xx/network) so the caller keeps the
-//     session instead of signing out (ev-accounts B5 — WorkOS session resilience)
-let refreshPromise = null;
+/** Sign out: the accounts API clears its cookie, then the page forgets the token. */
+export async function signOut() {
+  await signOutSession({ apiBase: API_BASE, accessToken: getToken() });
+  session.clear();
+}
 
-export function refreshAccessToken() {
-  if (refreshPromise) return refreshPromise;
-  refreshPromise = fetch(`${API_BASE}/auth/session`, { credentials: 'include' })
-    .then(async (res) => {
-      if (res.status === 401) return null; // terminal — session ended
-      if (!res.ok) throw new Error('refresh_unavailable'); // transient — keep session
-      const data = await res.json();
-      if (!data.access_token) throw new Error('refresh_unavailable');
-      setToken(data.access_token);
-      return data.access_token;
-    })
-    .finally(() => { refreshPromise = null; });
-  return refreshPromise;
+// Silent access-token refresh from the httpOnly session cookie. Concurrent
+// 401s share ONE refresh (single-flight, in the ev-ui holder) so we never
+// replay the rotating refresh token more than WorkOS's grace window allows.
+//   - resolves to a new access token on success (held in memory)
+//   - resolves to null when the session is TERMINALLY over (401)
+//   - REJECTS on a transient failure (5xx/network) so the caller keeps the
+//     session instead of signing out (ev-accounts B5 — WorkOS session resilience)
+export async function refreshAccessToken() {
+  const result = await session.refresh();
+  if (result.status === 'authenticated') return result.accessToken;
+  if (result.status === 'signed_out') return null;
+  throw new Error('refresh_unavailable');
 }
 
 export async function apiFetch(path, options = {}) {
+  await initAuth();
   const token = getToken();
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
@@ -107,6 +148,7 @@ export async function apiFetch(path, options = {}) {
 // Like apiFetch but never redirects on 401 — use for public/optional-auth endpoints
 // where unauthenticated access is valid. Still sends the token if one is present.
 export async function publicFetch(path, options = {}) {
+  await initAuth();
   const token = getToken();
   return fetch(`${API_BASE}${path}`, {
     ...options,

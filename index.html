@@ -1,34 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
-    <script>
-    (function (m, a, z, e) {
-      var s, t, u, v;
-      try {
-        t = m.sessionStorage.getItem('maze-us');
-      } catch (err) {}
-
-      if (!t) {
-        t = new Date().getTime();
-        try {
-          m.sessionStorage.setItem('maze-us', t);
-        } catch (err) {}
-      }
-
-      u = document.currentScript || (function () {
-        var w = document.getElementsByTagName('script');
-        return w[w.length - 1];
-      })();
-      v = u && u.nonce;
-
-      s = a.createElement('script');
-      s.src = z + '?apiKey=' + e;
-      s.async = true;
-      if (v) s.setAttribute('nonce', v);
-      a.getElementsByTagName('head')[0].appendChild(s);
-      m.mazeUniversalSnippetApiKey = e;
-    })(window, document, 'https://snippet.maze.co/maze-universal-loader.js', '9e51b4ab-973b-464c-9b7d-fc9bf7153d90');
-    </script>
+    <script src="/maze-loader.js"></script>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" sizes="32x32" href="/compass-favicon-light-32.png" media="(prefers-color-scheme: light)" />
     <link rel="icon" type="image/png" sizes="16x16" href="/compass-favicon-light-16.png" media="(prefers-color-scheme: light)" />
@@ -47,34 +20,7 @@
     <link rel="canonical" href="https://compass.empowered.vote/" />
     <meta property="og:image" content="https://compass.empowered.vote/og-image.png" />
     <meta name="twitter:card" content="summary_large_image" />
-    <script>
-      // Resolve the theme before first paint, in the same order as ThemeProvider — the cookie
-      // is the cross-app truth (.empowered.vote) and must be read here too, or the first paint
-      // ignores the choice the visitor made in the app they arrived from and flashes.
-      (function () {
-        var m = document.cookie.match(/(?:^|;\s*)ev_theme=([^;]+)/);
-        var s = m ? m[1] : null;
-        try {
-          if (!s) {
-            s = localStorage.getItem('ev:color-scheme');
-            if (!s) {
-              var legacy = localStorage.getItem('compass_dark_mode');
-              if (legacy !== null) s = legacy === 'true' ? 'dark' : 'light';
-            }
-            if (s) {
-              var d = new Date();
-              d.setFullYear(d.getFullYear() + 1);
-              document.cookie = 'ev_theme=' + s + '; domain=.empowered.vote; path=/; expires=' + d.toUTCString() + '; SameSite=Lax';
-            }
-          }
-        } catch (err) { /* best-effort: storage is unavailable, fall through to the dark default */ }
-        // Dark unless the visitor chose light on an Empowered Vote site. The OS is deliberately
-        // not consulted: a browser reports prefers-color-scheme: light when the OS has no
-        // preference set at all, so reading it could not tell "never chose" apart from "chose
-        // light", and every undecided visitor got a light page.
-        if (s !== 'light') document.documentElement.classList.add('dark');
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>
