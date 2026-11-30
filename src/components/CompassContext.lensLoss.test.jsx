@@ -21,6 +21,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { CompassProvider, useCompass } from "./CompassContext.jsx";
+import { resetAuthForTests } from "../lib/auth.js";
 
 vi.mock("@empoweredvote/ev-ui", () => ({
   evContext: {
@@ -70,7 +71,8 @@ function mockFetchImpl(url, options = {}) {
   if (url.includes("/account/me")) return ok({ id: "user-1", display_name: "Smoke" });
   if (url.includes("/compass/selected-topics")) return ok([]);
   if (url.includes("/compass/answers")) return ok([]);
-  if (url.includes("/auth/session")) return fail(401);
+  // The cookie session hands out the token (audit F6-04: it is held in memory).
+  if (url.includes("/auth/session")) return ok({ access_token: "test-token" });
   return ok({});
 }
 
@@ -85,9 +87,10 @@ function Capture() {
 
 beforeEach(() => {
   localStorage.clear();
-  // A token present plus a 200 from /account/me is what makes the provider
-  // consider this browser signed in.
-  localStorage.setItem("ev_token", "test-token");
+  // A token from the session cookie plus a 200 from /account/me is what makes
+  // the provider consider this browser signed in. The token lives in memory,
+  // so each test starts a fresh start-up check.
+  resetAuthForTests();
   lensCalls = [];
   getMyLenses = () => ok([LENS_A, LENS_B]);
   vi.stubGlobal("fetch", vi.fn(mockFetchImpl));

@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { liveApiProxy } from "@empoweredvote/ev-ui/dev";
 
 // PostHog source-map upload. Inert unless POSTHOG_API_KEY and POSTHOG_PROJECT_ID
 // are set at build time (CI / Render build env). See ERROR_TRACKING.md.
@@ -54,18 +55,21 @@ export default defineConfig(async ({ mode }) => {
     // exercises a different backend than production. It drifted once already:
     // 388356f cut prod from the Go backend (api.empowered.vote) to the Node.js
     // backend (accounts-api.empowered.vote) and updated auth.js only.
+    // Both now come from ev-ui (`liveApiProxy` here, `accountsApiBase` in
+    // auth.js), which name the same host.
     //
     // This pairs with `src/lib/auth.js`, which uses a relative `/api` base
     // in dev (`import.meta.env.DEV`) and the absolute prod URL in builds.
     // See COMPASSV2-INTEGRATION.md → "Local Development" for details.
+    //
+    // ev-ui's liveApiProxy targets https://accounts-api.empowered.vote, strips
+    // the Origin header, and stores the live sign-in cookie for localhost
+    // (security audit F6-04), so the local sign-in page (/dev-sign-in,
+    // src/main.jsx) and the cookie session check work with no setup.
     // -----------------------------------------------------------------
     server: {
       proxy: {
-        "/api": {
-          target: "https://accounts-api.empowered.vote",
-          changeOrigin: true,
-          secure: true,
-        },
+        ...liveApiProxy(),
       },
     },
   };

@@ -6,23 +6,25 @@ Canonical integration guide for CompassV2 frontend against the Empowered Account
 
 The production frontend talks to `https://accounts-api.empowered.vote` directly, but that origin's CORS policy only allows the production domain. To unblock local development against real prod data, the Vite dev server proxies `/api/*` requests through itself to the production API:
 
-- **`vite.config.js`** declares `server.proxy["/api"]` with `target: "https://accounts-api.empowered.vote"` and `changeOrigin: true`.
-- **`src/lib/auth.js`** uses `import.meta.env.DEV` to switch `API_BASE` between `/api` (dev, routed by the proxy) and `https://accounts-api.empowered.vote/api` (prod builds, direct).
+- **`vite.config.js`** spreads ev-ui's `liveApiProxy()` into `server.proxy`: `/api` goes to `https://accounts-api.empowered.vote`, the `Origin` header is stripped, and the live sign-in cookie is rewritten so the browser stores it for `localhost`.
+- **`src/lib/auth.js`** uses ev-ui's `accountsApiBase(import.meta.env.DEV)`: `/api` in dev (routed by the proxy), `https://accounts-api.empowered.vote/api` in production builds (direct).
 
-These two hosts must stay in sync, or local dev exercises a different backend than production. They drifted once: `388356f` cut prod from the Go backend (`api.empowered.vote`) to the Node.js backend (`accounts-api.empowered.vote`) but updated `auth.js` only, leaving the dev proxy on the old host until this was corrected.
+Both hosts now come from ev-ui, so they cannot drift. They drifted once: `388356f` cut prod from the Go backend (`api.empowered.vote`) to the Node.js backend (`accounts-api.empowered.vote`) but updated `auth.js` only, leaving the dev proxy on the old host until this was corrected.
 
 **To run locally:**
 
 ```bash
 cd CompassV2
-npm install
+npm ci
 npm run dev
-# open http://localhost:5173
+# open http://localhost:5173 and click "Sign in"
 ```
 
-No backend setup required — you're hitting real production data through the proxy. Bearer-token auth works as normal because the `Authorization` header passes through the proxy. Cookie-based flows (e.g. logout's `credentials: "include"` call) won't set cookies in dev because the upstream `Set-Cookie` headers carry a `Domain` scoped to the API host, which the browser won't accept on `localhost` — Bearer tokens stored in `localStorage` continue to work normally.
+No backend setup required — you're hitting real production data through the proxy. In dev, "Sign in" (`/login`) opens a local copy of the sign-in page (`/dev-sign-in`, ev-ui `dev-sign-in`, rendered by `src/main.jsx` only when `import.meta.env.DEV`). It signs in to a real account through the proxy, which stores the session cookie for localhost; the app then restores the session from that cookie exactly as it does in production. A production build does not contain the page.
 
-If you ever need to point dev at a different backend (e.g. a local `ev-accounts` instance), edit the `target` in `vite.config.js`. There is currently no env-var override.
+If you ever need to point dev at a different backend (e.g. a local `ev-accounts` instance), pass it as `liveApiProxy({ target })` in `vite.config.js`. There is currently no env-var override.
+
+> ⚠ **The access token is held in memory only (security audit F6-04).** It is never written to `localStorage` or `sessionStorage`; on start-up the app deletes any `ev_token` an older build stored. It comes from the `#access_token=` hand-off or from `GET /api/auth/session` (the httpOnly cookie), and is refreshed the same way on a 401. The `localStorage.setItem('ev_token', …)` examples further down this document describe the old design; do not copy them.
 
 ---
 
@@ -724,7 +726,7 @@ Use this checklist to verify full integration compliance. Each item maps to a CD
 - [ ] Auth redirect flow implemented: redirect to `https://accounts.empowered.vote/login?redirect={encodeURIComponent(url)}`
 - [ ] Token extracted from URL hash fragment (`#access_token=...`) on app initialization and route changes
 - [ ] URL cleaned immediately after token extraction (`window.history.replaceState`)
-- [ ] Token stored in `localStorage` under `ev_token`
+- [ ] Token held in memory only, never in browser storage (audit F6-04); restored from `GET /api/auth/session` with `credentials: "include"`
 - [ ] All authenticated requests send `Authorization: Bearer {token}` header
 - [ ] 401 AUTH_ERROR handling: clear token, redirect to Auth Hub
 - [ ] POST /auth/login is NOT called directly from CompassV2
