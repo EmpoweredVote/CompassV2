@@ -1243,13 +1243,26 @@ const scenarios = [
       await seedBuiltCompass(b, 8);
       await b.navigate(`${baseUrl}/results`, { settleMs: 8000 });
 
-      const opened = await b.evaluate(`(() => {
-        const el = document.querySelector('[data-testid="save-view-as-lens"]');
-        if (!el) return 'NOT_FOUND';
-        el.click();
-        return 'OK';
-      })()`);
-      assert(opened === "OK", "no '+ Save this view' affordance on the compass");
+      // Wait for the button rather than looking once after a fixed settle. It
+      // renders only when no lens is active AND the compass's topics are loaded,
+      // and the topics come from the production API. On 2026-11-29 (CI run
+      // 46279569209) one look at 12s found nothing in a run whose tree passed
+      // twice before: the page was still loading. Waiting is not a loosening —
+      // if the button never comes, this still fails, and now says why.
+      try {
+        await b.waitFor(`!!document.querySelector('[data-testid="save-view-as-lens"]')`, {
+          timeoutMs: 20000,
+          label: "the '+ Save this view' button",
+        });
+      } catch {
+        const state = await b.evaluate(`JSON.stringify({
+          activeLensKey: sessionStorage.getItem('activeLensKey'),
+          selectedTopics: (JSON.parse(localStorage.getItem('selectedTopics') || '[]') || []).length,
+          path: location.pathname,
+        })`);
+        assert(false, `no '+ Save this view' affordance on the compass after 20s; page state ${state}`);
+      }
+      await b.evaluate(`document.querySelector('[data-testid="save-view-as-lens"]').click()`);
       await b.sleep(700);
 
       // A guest lens is stored per-origin in localStorage, and Essentials reads
