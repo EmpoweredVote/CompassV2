@@ -31,8 +31,9 @@ export function loadCredentials() {
 }
 
 /**
- * Log in and return the bearer token. The app keeps it in memory only (audit
- * F6-04); hand it over with `navigateSignedIn` in run.mjs (`#access_token=`).
+ * Log in and return the bearer token, for the Node-side API calls that seed
+ * and read the test account. It is never handed to the page: the browser
+ * signs itself in by cookie with `navigateSignedIn` in run.mjs (audit F6-05).
  */
 export async function login({ email, password }) {
   const res = await fetch(`${API}/auth/login`, {
