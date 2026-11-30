@@ -272,6 +272,12 @@ export async function launch({ port = 9222 } = {}) {
   };
 
   const navigate = async (url, { settleMs = 6000 } = {}) => {
+    // Audit F6-05: apps no longer take a token from the address, and the
+    // smoke signs in by cookie. A navigation carrying one would be testing a
+    // path production no longer has, so refuse it outright.
+    if (/[#?&]access_token=/.test(url)) {
+      throw new Error("smoke navigated with access_token in the address; sign in by cookie (navigateSignedIn)");
+    }
     await send("Page.navigate", { url });
     await sleep(settleMs);
   };
