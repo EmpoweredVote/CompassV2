@@ -30,7 +30,11 @@ export function loadCredentials() {
     : null;
 }
 
-/** Log in and return the bearer token the app stores as `ev_token`. */
+/**
+ * Log in and return the bearer token, for the Node-side API calls that seed
+ * and read the test account. It is never handed to the page: the browser
+ * signs itself in by cookie with `navigateSignedIn` in run.mjs (audit F6-05).
+ */
 export async function login({ email, password }) {
   const res = await fetch(`${API}/auth/login`, {
     method: "POST",

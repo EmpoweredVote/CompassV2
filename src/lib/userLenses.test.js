@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   generateLensKey,
   readGuestLenses,
@@ -19,10 +19,32 @@ describe("generateLensKey", () => {
     }
   });
 
-  it("does not collide across many draws", () => {
+  it("puts all three random bytes into the key", () => {
+    // Deterministic: proves the key carries the full 24 bits it draws, so the
+    // statistical test below only has to catch a generator that is not random.
+    const spy = vi.spyOn(crypto, "getRandomValues").mockImplementation((arr) => {
+      arr.set([0xab, 0x0c, 0xef]);
+      return arr;
+    });
+    try {
+      expect(generateLensKey()).toBe("u_ab0cef");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("rarely collides across many draws", () => {
+    // ⚠ THIS USED TO DEMAND ZERO REPEATS IN 500 DRAWS, AND THAT FAILS BY CHANCE.
+    // A key is 24 random bits (16.7M values), so 500 draws repeat a key with
+    // probability about 500^2 / (2 * 2^24) = 0.74% — CI run 46277972321 drew 499
+    // distinct. Real collisions are expected and handled: the server answers 409
+    // LENS_KEY_TAKEN and the client regenerates.
+    // Allowing two repeats makes a false failure need three, about
+    // 0.0074^3 / 6 ≈ 7e-8 per run. A constant or badly seeded generator still
+    // fails by hundreds.
     const keys = new Set();
     for (let i = 0; i < 500; i++) keys.add(generateLensKey());
-    expect(keys.size).toBe(500);
+    expect(keys.size).toBeGreaterThanOrEqual(498);
   });
 });
 
