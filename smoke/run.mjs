@@ -370,6 +370,23 @@ const placeWriteInByKeyboard = async (b, slotsUp, { settleMs = 1300 } = {}) => {
  * Call it immediately before the assertion that would otherwise lie. It is
  * cheap — one GET — and it can only fire when the seed really has gone.
  */
+// Sign the page in the way production does: the sign-in page hands the access
+// token over in the address (`#access_token=`), and the app keeps it in memory
+// only (security audit F6-04). Storage is no longer read, so a token planted
+// in localStorage would sign nobody in.
+//
+// about:blank first: navigating from /calibrate to /calibrate#access_token=…
+// changes only the fragment, which does not reload the page, so the app would
+// never read the hand-off. Storage seeded before this call survives it.
+//
+// ⚠ The token lives in that page's memory. Any later b.navigate() in the same
+// scenario is a fresh page load and starts signed OUT (the smoke browser holds
+// no session cookie); call this again instead.
+const navigateSignedIn = async (b, url, token, { settleMs = 10000 } = {}) => {
+  await b.navigate("about:blank", { settleMs: 200 });
+  await b.navigate(`${url}#access_token=${encodeURIComponent(token)}`, { settleMs });
+};
+
 const seedStillOnServer = async (token, seeded) => {
   const have = (await getServerAnswers(token)).length;
   assert(
@@ -1031,10 +1048,9 @@ const scenarios = [
       await b.navigate(`${baseUrl}/calibrate`, { settleMs: 4000 });
       await b.evaluate(`(() => {
         localStorage.clear();
-        localStorage.setItem('ev_token', ${JSON.stringify(token)});
         localStorage.setItem('answers', JSON.stringify({ ${JSON.stringify(strayTopic.short_title)}: 4 }));
       })()`);
-      await b.navigate(`${baseUrl}/calibrate`, { settleMs: 12000 });
+      await navigateSignedIn(b, `${baseUrl}/calibrate`, token, { settleMs: 12000 });
 
       const local = await b.evaluate(`JSON.parse(localStorage.getItem('answers') || '{}')`);
       const count = Object.keys(local).length;
@@ -1069,11 +1085,8 @@ const scenarios = [
       await resetServerAnswers(token);
 
       await b.navigate(`${baseUrl}/calibrate`, { settleMs: 4000 });
-      await b.evaluate(`(() => {
-        localStorage.clear();
-        localStorage.setItem('ev_token', ${JSON.stringify(token)});
-      })()`);
-      await b.navigate(`${baseUrl}/calibrate`, { settleMs: 10000 });
+      await b.evaluate(`localStorage.clear()`);
+      await navigateSignedIn(b, `${baseUrl}/calibrate`, token, { settleMs: 10000 });
       await b.waitFor(`${STANCE_BUTTONS}.length > 0`, { label: "stance buttons" });
 
       for (let i = 0; i < 3; i++) {
@@ -1111,11 +1124,8 @@ const scenarios = [
       await resetServerAnswers(token);
 
       await b.navigate(`${baseUrl}/calibrate`, { settleMs: 4000 });
-      await b.evaluate(`(() => {
-        localStorage.clear();
-        localStorage.setItem('ev_token', ${JSON.stringify(token)});
-      })()`);
-      await b.navigate(`${baseUrl}/calibrate`, { settleMs: 10000 });
+      await b.evaluate(`localStorage.clear()`);
+      await navigateSignedIn(b, `${baseUrl}/calibrate`, token, { settleMs: 10000 });
       await b.waitFor(`${STANCE_BUTTONS}.length > 0`, { label: "stance buttons" });
 
       const { topic } = await giveWriteInAnswer(b, TEXT);
@@ -1359,8 +1369,7 @@ const scenarios = [
       })()`);
 
       // Sign in the way every other authed scenario does.
-      await b.evaluate(`localStorage.setItem('ev_token', ${JSON.stringify(token)})`);
-      await b.navigate(`${baseUrl}/results`, { settleMs: 14000 });
+      await navigateSignedIn(b, `${baseUrl}/results`, token, { settleMs: 14000 });
 
       const server = await getServerLenses(token);
       const promoted = server.find((l) => l.key === "u_smoke1");

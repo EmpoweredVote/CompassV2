@@ -1,6 +1,6 @@
 // CompassContext.jsx
 import { createContext, useContext, useState, useEffect, useRef, useCallback } from "react";
-import { extractHashToken, getToken, setToken, apiFetch, publicFetch, clearToken, refreshAccessToken, API_BASE } from '../lib/auth';
+import { initAuth, session, getToken, apiFetch, publicFetch, clearToken } from '../lib/auth';
 import { evContext } from '@empoweredvote/ev-ui';
 import { LENSES, normalizeApiLens } from '../lib/lenses';
 import { shouldSyncCompass, compassToPublish, buildSharedAnswers } from '../lib/compassSync';
@@ -478,48 +478,35 @@ export function CompassProvider({ children }) {
     localStorage.setItem("writeIns", JSON.stringify(writeIns));
   }, [writeIns]);
 
-  // Check auth state on mount — extract hash token first, try SSO cookie if no
-  // local token, then verify with /account/me. Uses publicFetch so a stale/expired
-  // token silently clears and falls back to guest mode instead of redirecting.
+  // Check auth state on mount. The access token lives in memory only (audit
+  // F6-04): initAuth() takes a `#access_token=` hand-off or asks the httpOnly
+  // session cookie, once, shared with every apiFetch/publicFetch. Then verify
+  // with /account/me. Uses publicFetch so a stale/expired token falls back to
+  // guest mode instead of redirecting.
   // authChecking stays true until ALL code paths (token-present, SSO success,
   // SSO failure) reach the finally block — prevents flash of "Sign in" UI.
   useEffect(() => {
     (async () => {
       try {
-        extractHashToken();
-
-        // SSO check — only when no local token exists
-        if (!getToken()) {
-          try {
-            const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), 2000);
-            const res = await fetch(`${API_BASE}/auth/session`, {
-              credentials: 'include',
-              signal: controller.signal,
-            });
-            clearTimeout(timeout);
-            if (res.ok) {
-              const data = await res.json();
-              if (data.access_token) setToken(data.access_token);
-            }
-          } catch {
-            // Silent fallback — no cookie or network error
-          }
-        }
+        await initAuth();
 
         // Auth check (runs after potential SSO token injection)
         if (getToken()) {
           let r = await publicFetch('/account/me');
-          // A stale local token 401s even when the cookie session is still
+          // A stale token 401s even when the cookie session is still
           // valid. Try a silent refresh, then re-check; if that can't produce a
           // token (terminal or transient), fall back to guest below. The init
           // path never redirects — it degrades silently.
+          let refreshed = null;
           if (r.status === 401) {
-            const fresh = await refreshAccessToken().catch(() => null);
-            if (fresh) r = await publicFetch('/account/me');
+            refreshed = await session.refresh();
+            if (refreshed.status === 'authenticated') r = await publicFetch('/account/me');
           }
           if (r.status === 401) {
-            clearToken();
+            // Only a definite answer signs out. When the session check itself
+            // failed (5xx/network, 'unavailable'), keep the token: the page
+            // shows guest for now, and nothing is thrown away.
+            if (refreshed?.status !== 'unavailable') clearToken();
           } else if (r.ok) {
             const data = await r.json();
             setIsLoggedIn(true);
@@ -772,6 +759,7 @@ export function CompassProvider({ children }) {
 
   // Fetch selected topics from server (called after login, not on mount for guests)
   const refreshSelectedTopics = async () => {
+    await initAuth(); // the token is restored asynchronously (audit F6-04)
     if (!getToken()) {
       serverLoaded.current = true;
       return;
@@ -856,27 +844,18 @@ export function CompassProvider({ children }) {
   useEffect(() => {
     if (!isLoggedIn) return;
 
-    const SESSION_URL = `${API_BASE}/auth/session`;
-
     const poll = async () => {
       if (document.visibilityState !== 'visible') return;
-      try {
-        const res = await fetch(SESSION_URL, { credentials: 'include' });
-        if (res.status === 401) {
-          // Terminal: the shared session ended (logout elsewhere, or the refresh
-          // token expired). A transient 503 is neither ok nor 401 — ignored,
-          // session kept (ev-accounts B5).
-          clearToken();
-          setIsLoggedIn(false);
-          setUsername(null);
-        } else if (res.ok) {
-          // Keep the short-lived access token fresh from the rotating cookie so
-          // authed calls don't have to bounce through a 401 first.
-          const data = await res.json();
-          if (data.access_token) setToken(data.access_token);
-        }
-      } catch {
-        // Network error — don't log out
+      // Also keeps the short-lived in-memory access token fresh from the
+      // rotating cookie, so authed calls don't have to bounce through a 401.
+      const result = await session.refresh();
+      if (result.status === 'signed_out') {
+        // Terminal: the shared session ended (logout elsewhere, or the refresh
+        // token expired). The holder has already dropped the token. A transient
+        // 5xx/network failure is 'unavailable' — ignored, session kept
+        // (ev-accounts B5).
+        setIsLoggedIn(false);
+        setUsername(null);
       }
     };
 

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router";
-import { apiFetch, getToken, clearToken } from "../lib/auth";
+import { apiFetch, signOut } from "../lib/auth";
 
 function Home() {
   const [user, setUser] = useState();
@@ -24,19 +24,8 @@ function Home() {
     });
 
   const logout = async () => {
-    try {
-      const token = getToken();
-      await fetch('/api/auth/logout', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-      });
-    } catch {
-      // Network error — clear local state anyway
-    }
-    clearToken();
+    // Clears the session cookie, then the in-memory token (audit F6-04).
+    await signOut();
   };
 
   return (
