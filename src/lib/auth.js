@@ -35,8 +35,8 @@ export const session = createAccessTokenHolder({ apiBase: API_BASE });
 let ready = null;
 
 /**
- * Start-up, once per page: delete what older builds stored, take a
- * `#access_token=` hand-off from the sign-in page, otherwise ask the cookie.
+ * Start-up, once per page: delete what older builds stored, strip any
+ * `#access_token=` from the address without using it, then ask the cookie.
  * Every caller shares the one check. Resolves to 'authenticated',
  * 'signed_out' or 'unavailable' (the accounts API could not be reached; that
  * does NOT sign the visitor out).
@@ -44,11 +44,11 @@ let ready = null;
 export function initAuth() {
   ready ??= (async () => {
     purgeStoredTokens(LEGACY_TOKEN_KEYS);
-    const handed = takeHashToken();
-    if (handed) {
-      session.set(handed);
-      return 'authenticated';
-    }
+    // Audit F6-05: never accept a token from the address. A fragment carries no proof of who
+    // put it there, so a link holding someone else's token would sign the visitor into that
+    // account. Strip it (so it does not stay in the address bar, history or analytics) and
+    // sign in from the cookie only.
+    takeHashToken();
     return (await session.refresh()).status;
   })();
   return ready;
