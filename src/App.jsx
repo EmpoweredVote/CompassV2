@@ -59,14 +59,15 @@ function PostHogPageview() {
 }
 
 function App() {
-  const { compassVersion, userId, isLoggedIn } = useCompass();
+  const { compassVersion, analyticsId, isLoggedIn } = useCompass();
 
-  // Identify logged-in users so PostHog can stitch cross-app journeys
+  // Identify logged-in users so PostHog can stitch cross-app journeys. With
+  // analyticsId, never the account id (ev-cto P10-02). No analyticsId = no identify.
   useEffect(() => {
-    if (isLoggedIn && userId) {
-      identify(userId);
+    if (isLoggedIn && analyticsId) {
+      identify(analyticsId);
     }
-  }, [isLoggedIn, userId]);
+  }, [isLoggedIn, analyticsId]);
   return (
     <>
       <PostHogPageview />
