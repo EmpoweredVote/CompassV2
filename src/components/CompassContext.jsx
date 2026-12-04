@@ -138,6 +138,9 @@ export function CompassProvider({ children }) {
   const [isAdmin, setIsAdmin] = useState(false);
   const [username, setUsername] = useState(null);
   const [userId, setUserId] = useState(null);
+  // PostHog identify() id: /account/me analytics_id, an HMAC of the account id.
+  // Never pass userId to analytics (ev-cto P10-02).
+  const [analyticsId, setAnalyticsId] = useState(null);
   const [authChecking, setAuthChecking] = useState(true);
   // Incremented by Restore Stances and Reset Compass to force CombinedPage to
   // remount and re-initialize its local calibration state from localStorage.
@@ -516,6 +519,7 @@ export function CompassProvider({ children }) {
             // Capture userId for authed ev-context slice (260426-mc5).
             // /account/me returns the user's id at top level.
             if (data.id) setUserId(data.id);
+            if (data.analytics_id) setAnalyticsId(data.analytics_id);
             // Seed help_seen from DB: if user completed onboarding, don't show /help again
             if (data.completed_onboarding) {
               localStorage.setItem("help_seen", "true");
@@ -904,6 +908,7 @@ export function CompassProvider({ children }) {
         username,
         setUsername,
         userId,
+        analyticsId,
         setUserId,
         authChecking,
         compassVersion,
