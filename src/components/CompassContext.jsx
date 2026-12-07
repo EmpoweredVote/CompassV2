@@ -446,6 +446,32 @@ export function CompassProvider({ children }) {
     initRandomInversions(topics);
   }, [isLoggedIn, userId, topics, initRandomInversions]);
 
+  // 🔴 THE OVERRIDES BELONG TO ONE COMPASS AND MUST LEAVE WITH IT.
+  //
+  // Signing out does not reload the page: Layout's logout clears `invertedSpokes`
+  // in state AND in localStorage precisely so the write effect cannot republish
+  // the previous user's orientation into the guest ev-context slice. The override
+  // map would walk straight through that — it is not on the context value, so
+  // Layout cannot clear it, and the next initRandomInversions (opening
+  // Calibration or the Quiz as a guest) would lay the signed-out account's hand
+  // flips over the guest seed, persist them and publish them. That is the phase-1
+  // leak reappearing through a new door.
+  //
+  // Keyed on the compass's OWNER, not on `userId` alone, because logout does not
+  // null `userId` — it only sets `isLoggedIn` false (Layout.jsx), and the
+  // cross-app logout poll does the same. One effect covers sign-out, sign-in and
+  // an account switch within one page session, and Layout stays untouched.
+  //
+  // It resets the hydration guard too: without that, a second account signing in
+  // on the same page would never read its own stored rows.
+  const orientationOwner = isLoggedIn && userId ? String(userId) : null;
+  const orientationHydratedRef = useRef(false);
+  useEffect(() => {
+    orientationHydratedRef.current = false;
+    orientationOverridesRef.current = {};
+    setOrientationOverrides({});
+  }, [orientationOwner]);
+
   // Read the account's hand flips and lay them over the seeded map. Runs once,
   // and only once topics are loaded, because a stored row names a topic id and
   // the client's orientation map is keyed by short_title.
@@ -455,7 +481,6 @@ export function CompassProvider({ children }) {
   // from the seed, which is precisely how it drew before this feature existed.
   // The alternative — treating "could not read" as "no flips" and clearing — is
   // how a network blip would silently un-flip every spoke the user had set.
-  const orientationHydratedRef = useRef(false);
   useEffect(() => {
     if (!isLoggedIn || !userId) return;
     if (topics.length === 0) return;
@@ -490,7 +515,13 @@ export function CompassProvider({ children }) {
       // result is identical to what the seeding effect above produced plus the
       // flips, whichever of the two settled first.
       setInvertedSpokesRaw((prev) => seedInversions(seed, topics, prev, overrides));
-    }).catch(() => {});
+    }).catch((err) => {
+      // Silent to the USER, not to the log — the same bargain the write side
+      // makes (lib/orientationWriter.js). Swallowing everything here would also
+      // swallow a TypeError in the mapping above, and the only symptom would be
+      // a compass quietly drawn from the seed.
+      console.warn('Could not load spoke orientation', err);
+    });
   }, [isLoggedIn, userId, topics]);
 
   // API answer hydration: fetch /compass/answers from the server once we know

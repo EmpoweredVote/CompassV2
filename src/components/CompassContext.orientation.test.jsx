@@ -93,13 +93,27 @@ vi.mock("../lib/auth", () => ({
   API_BASE: "https://example.invalid/api",
 }));
 
-const userSeed = inversionSeed({ isLoggedIn: true, userId: USER_ID, guestId: "demo-guest-id" });
+const USER_ID_B = "7f3a1c2e-0000-4000-8000-000000000002";
+const GUEST_ID = "demo-guest-id";
+
+const userSeed = inversionSeed({ isLoggedIn: true, userId: USER_ID, guestId: GUEST_ID });
+const guestSeed = inversionSeed({ isLoggedIn: false, userId: null, guestId: GUEST_ID });
+const seedB = inversionSeed({ isLoggedIn: true, userId: USER_ID_B, guestId: GUEST_ID });
 // One topic the seed flips and one it does not, so an override can be tested in
 // BOTH directions: `true` on a spoke the seed leaves upright, and `false` on a
 // spoke the seed flips. The second is the one that catches a stored `false`
 // being kept in the map instead of deleting the key.
 const seedUpright = topics.find((t) => !shouldFlip(userSeed, t.id));
 const seedFlipped = topics.find((t) => shouldFlip(userSeed, t.id));
+
+// A spoke whose stored `true` CONTRADICTS the guest seed and account B's seed.
+// Leaving the account must leave this one upright; if it is drawn flipped, the
+// previous account's override map came along for the ride.
+const leakProbe = topics.find(
+  (t) => !shouldFlip(guestSeed, t.id) && !shouldFlip(seedB, t.id));
+// Account B's own stored flip, a different spoke, upright under B's seed so its
+// presence can only be the stored row.
+const seedBUpright = topics.find((t) => !shouldFlip(seedB, t.id) && t !== leakProbe);
 
 const orientationPuts = () =>
   server.calls.filter((c) => c.url.includes("/compass/orientation") && c.options?.method === "PUT");
@@ -182,7 +196,10 @@ describe("orientation belongs to the account", () => {
 });
 
 describe("a stored flip beats the seed", () => {
-  it("hydrates stored overrides and keeps them through the sign-in re-seed", async () => {
+  // Named for what it checks: the seeding effect is synchronous and the read is
+  // not, so the seed always lands first and this is hydration-over-seed. The
+  // other order — a re-seed AFTER hydration — is the next test's job.
+  it("lays stored overrides over the account's seeded map", async () => {
     server.orientationRows = [
       { topic_id: seedUpright.id, inverted: true },
       { topic_id: seedFlipped.id, inverted: false },
@@ -282,6 +299,44 @@ describe("a hand flip is written through", () => {
     expect(orientationCalls()).toHaveLength(0);
     expect(ctx.invertedSpokes["topic-3"]).toBe(true);
     expect(JSON.parse(localStorage.getItem("invertedSpokes"))["topic-3"]).toBe(true);
+  });
+});
+
+describe("the overrides leave with the compass they belong to", () => {
+  it("forgets the account's hand flips at sign-out", async () => {
+    // Signing out does not reload the page. Layout clears invertedSpokes in
+    // state and in localStorage for exactly this reason; it cannot reach the
+    // override map, so the provider has to drop it — otherwise the next
+    // re-seed draws the signed-out account's flips onto the guest's compass.
+    localStorage.setItem("guestId", GUEST_ID);
+    server.orientationRows = [{ topic_id: leakProbe.id, inverted: true }];
+    await mountAndSettle();
+    expect(ctx.invertedSpokes[leakProbe.short_title]).toBe(true);
+
+    // What Layout's logout actually does: isLoggedIn only — it never nulls
+    // userId, which is why the provider cannot key this on userId alone.
+    await act(async () => { ctx.setIsLoggedIn(false); });
+    await act(async () => { ctx.initRandomInversions(topics); });
+
+    expect(ctx.invertedSpokes[leakProbe.short_title]).toBeUndefined();
+    expect(ctx.invertedSpokes).toEqual(seedInversions(guestSeed, topics, {}));
+  });
+
+  it("re-reads for a second account and keeps nothing from the first", async () => {
+    localStorage.setItem("guestId", GUEST_ID);
+    server.orientationRows = [{ topic_id: leakProbe.id, inverted: true }];
+    await mountAndSettle();
+    expect(ctx.invertedSpokes[leakProbe.short_title]).toBe(true);
+
+    server.orientationRows = [{ topic_id: seedBUpright.id, inverted: true }];
+    await act(async () => { ctx.setUserId(USER_ID_B); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+
+    // B's own stored flip landed, and A's did not survive the switch.
+    expect(ctx.invertedSpokes[seedBUpright.short_title]).toBe(true);
+    expect(ctx.invertedSpokes[leakProbe.short_title]).toBeUndefined();
+    expect(ctx.invertedSpokes).toEqual(
+      seedInversions(seedB, topics, {}, { [seedBUpright.short_title]: true }));
   });
 });
 
