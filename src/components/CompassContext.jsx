@@ -56,10 +56,13 @@ const MAX_SHARED_ANSWERS = 16;
 /**
  * One PUT of spoke orientations.
  *
- * This is the ONLY place the client's camelCase `{ topicId, inverted }` becomes
- * the API's `{ topic_id, inverted }`. `short_title -> topic_id` is resolved one
- * step earlier, in setSpokeOrientations, so the writer coalesces per topic on
- * the id the server stores rather than on a display key — see orientationWriter.
+ * ONE OF TWO PLACES where the client's camelCase `{ topicId, inverted }`
+ * becomes the API's `{ topic_id, inverted }` — the other is the awaited write
+ * in lib/preserveOrientation.js, which signup promotion and the admin Restore
+ * go through. This is the live-flip path. Change the wire shape and both have
+ * to move. `short_title -> topic_id` is resolved one step earlier, in
+ * setSpokeOrientations, so the writer coalesces per topic on the id the server
+ * stores rather than on a display key — see orientationWriter.
  *
  * `keepalive` so a flip made on the way out of the page still lands: the request
  * survives the document being torn down. It only saves what is already on the

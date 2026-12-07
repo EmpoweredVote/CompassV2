@@ -68,11 +68,13 @@
 
 import { apiFetch } from './auth';
 import { orientationDiff } from './spokeOrientation';
+import { ORIENTATION_CHUNK_SIZE } from './orientationWriter';
 
-// The server's cap per PUT. Season 2 asks 60 questions, so a real compass never
-// reaches it — but the loop is cheap and a batch silently discarded server-side
-// would be invisible, which is the one failure nobody would report.
-const CHUNK_SIZE = 100;
+// The server's cap per PUT, imported rather than restated: this file and
+// lib/orientationWriter.js are the two places that chunk a write, and a second
+// copy here would be free to drift. Season 2 asks 60 questions, so a signup
+// never reaches the cap — but the loop is cheap and a batch silently discarded
+// server-side would be invisible, which is the one failure nobody would report.
 
 /**
  * The topic objects in `topics` that `answers` has a real answer for.
@@ -120,11 +122,14 @@ export async function preserveOrientation({ userId, topics, answers, invertedSpo
     ? subject.map((topic) => ({ topicId: topic.id, inverted: !!map[topic.short_title] }))
     : orientationDiff(String(userId), subject, map);
 
-  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
-    const chunk = items.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < items.length; i += ORIENTATION_CHUNK_SIZE) {
+    const chunk = items.slice(i, i + ORIENTATION_CHUNK_SIZE);
     try {
       // The camelCase `{ topicId, inverted }` the orientation helpers speak
-      // becomes the API's `{ topic_id, inverted }` here and nowhere else.
+      // becomes the API's `{ topic_id, inverted }`. ONE OF TWO PLACES THAT DO
+      // THIS — the other is putOrientation in components/CompassContext.jsx,
+      // which is the live-flip path. This one is the write that signup and
+      // Restore await. Change the wire shape and both have to move.
       const res = await apiFetch('/compass/orientation', {
         method: 'PUT',
         body: JSON.stringify({

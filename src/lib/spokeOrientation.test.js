@@ -146,10 +146,11 @@ describe("orientationDiff", () => {
   });
 });
 
-// Frozen vectors for shouldFlip. 🔴 DUPLICATED VERBATIM in essentials-transition's
-// copy of this test. A change to shouldFlip or inversionSeed that is not made in
-// both apps re-orients one app's compasses and not the other's. The booleans were
-// produced by running the real shouldFlip, then pasted here as literals.
+// Frozen vectors for shouldFlip. 🔴 DUPLICATED VERBATIM in essentials-transition,
+// which keeps them in src/lib/spokeOrientation.vectors.js. A change to shouldFlip
+// or inversionSeed that is not made in both apps re-orients one app's compasses
+// and not the other's. The booleans were produced by running the real shouldFlip,
+// then pasted here as literals.
 const FROZEN_FLIP_VECTORS = [
   ["3f2b8c1e-5a47-4d9e-9b6a-1c7e0d2f8a41", "5d1c9e3a-8b24-47f6-a0d5-2e7b4c9f1a38", false],
   ["3f2b8c1e-5a47-4d9e-9b6a-1c7e0d2f8a41", "b84f2a70-3c96-4e1d-8a5b-7d0e6f3c2914", false],

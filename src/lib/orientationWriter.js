@@ -16,9 +16,14 @@
 // Items are camelCase `{ topicId, inverted }`; the caller's `put` owns the
 // conversion to the API's shape.
 
-// The server's cap per PUT. Season 2 asks 60 questions and Stance Max writes
-// them all, so this must not be lowered.
-const CHUNK_SIZE = 100;
+// The server's cap per PUT, and the client's single copy of it: lib/
+// preserveOrientation.js imports this one rather than keeping a second. Season
+// 2 asks 60 questions and Stance Max writes them all, so it must not be
+// lowered. 🔴 The BACKEND holds its own copy, in the PUT /compass/orientation
+// request schema (EV-Accounts). That one cannot be imported from here and must
+// be changed in step with this: a chunk over the server's cap is rejected
+// whole, and a failed orientation write is silent to the user by design.
+export const ORIENTATION_CHUNK_SIZE = 100;
 
 /**
  * @param {(items: {topicId: string, inverted: boolean}[]) => Promise<unknown>} put
@@ -30,8 +35,8 @@ export function makeOrientationWriter(put) {
   const pending = new Map(); // topicId -> latest value held behind an in-flight one
 
   function send(items) {
-    for (let i = 0; i < items.length; i += CHUNK_SIZE) {
-      sendChunk(items.slice(i, i + CHUNK_SIZE));
+    for (let i = 0; i < items.length; i += ORIENTATION_CHUNK_SIZE) {
+      sendChunk(items.slice(i, i + ORIENTATION_CHUNK_SIZE));
     }
   }
 
