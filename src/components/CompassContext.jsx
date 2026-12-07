@@ -4,6 +4,7 @@ import { initAuth, session, getToken, apiFetch, publicFetch, clearToken } from '
 import { evContext } from '@empoweredvote/ev-ui';
 import { LENSES, normalizeApiLens } from '../lib/lenses';
 import { shouldSyncCompass, compassToPublish, buildSharedAnswers } from '../lib/compassSync';
+import { inversionSeed, seedInversions } from '../lib/spokeOrientation';
 import {
   readGuestLenses, writeGuestLenses, clearGuestLenses,
   mergeLensSets, regenerateConflictingKeys, toPutPayload,
@@ -44,14 +45,6 @@ function sameArray(a, b) {
   return a.every((v, i) => v === b[i]);
 }
 
-function shouldFlip(guestId, topicId) {
-  let hash = 0;
-  const str = guestId + String(topicId);
-  for (let i = 0; i < str.length; i++) {
-    hash = ((hash * 31) + str.charCodeAt(i)) >>> 0;
-  }
-  return (hash & 1) === 1;
-}
 
 // Upper bound on answers published to the shared broker slice: the user's 8
 // compass topics plus, when a lens overlay is active, that lens's 8. The cap
@@ -183,23 +176,29 @@ export function CompassProvider({ children }) {
     setClearedAt(Date.now());
   }, []);
 
-  // Deterministically invert ~50% of given topics using guestId + topicId hash.
-  // Always recomputes for the given topics (shouldFlip is deterministic, so same
-  // user+topic always produces the same result). Explicitly clears topics that
-  // should NOT be flipped, preventing stale inversion state from prior sessions.
+  // Who the orientation seed belongs to, read at call time. Refs and not the
+  // state itself because initRandomInversions is handed to pages as a stable
+  // callback: putting isLoggedIn/userId in its dependency list would give it a
+  // new identity the moment auth resolves, and it is a mount-effect dependency
+  // on three screens — a new identity re-runs the seeding mid-calibration.
+  const isLoggedInRef = useRef(false);
+  isLoggedInRef.current = isLoggedIn;
+  const userIdRef = useRef(null);
+  userIdRef.current = userId;
+
+  // Deterministically invert ~50% of the given topics. The seed is the user id
+  // for a signed-in person and the guest id otherwise — see lib/spokeOrientation.
+  // Always recomputes for the given topics (the flip is deterministic, so the
+  // same account+topic always produces the same result) and explicitly clears
+  // topics that should NOT be flipped, so an orientation seeded from an earlier
+  // seed cannot survive as a stale `true`.
   const initRandomInversions = useCallback((topicsArray) => {
-    setInvertedSpokesRaw((prev) => {
-      const guestId = getOrCreateGuestId();
-      const next = { ...prev };
-      for (const topic of topicsArray) {
-        if (shouldFlip(guestId, topic.id)) {
-          next[topic.short_title] = true;
-        } else {
-          delete next[topic.short_title];
-        }
-      }
-      return next;
+    const seed = inversionSeed({
+      isLoggedIn: isLoggedInRef.current,
+      userId: userIdRef.current,
+      guestId: getOrCreateGuestId(),
     });
+    setInvertedSpokesRaw((prev) => seedInversions(seed, topicsArray, prev));
   }, []);
 
   // Persist answers to localStorage on every change
@@ -336,10 +335,36 @@ export function CompassProvider({ children }) {
       // (the pre-reload setAuthedSlice write races with the reload and often loses).
       // The write effect will push the correct local data to ev-context momentarily.
       if (c.a && typeof c.a === 'object' && Object.keys(answersRef.current).length === 0) setAnswers(c.a);
-      if (c.i && typeof c.i === 'object' && Object.keys(invertedSpokesRef.current).length === 0) setInvertedSpokesRaw(c.i);
+      // Orientation is NOT hydrated from the cache any more. It is a pure
+      // function of the account (see the re-seed effect below), so a cached
+      // map can only ever be a worse answer than the one we can compute —
+      // and the cache is per-browser, so hydrating it is how one browser's
+      // guest session used to decide an account's orientation.
       if (c.w && typeof c.w === 'object' && Object.keys(writeInsRef.current).length === 0) setWriteIns(c.w);
     }).catch(() => {});
   }, [isLoggedIn, userId]);
+
+  // Re-seed spoke orientation from the ACCOUNT once we know who this is.
+  //
+  // Without this the seed change is cosmetic: localStorage still holds the map
+  // a guest session on this browser produced — a demo, a shared laptop, an
+  // older signed-out visit — and the main compass never calls
+  // initRandomInversions, so nothing else would ever replace it. It runs once
+  // per session and is deterministic, so a reload lands on the same compass.
+  //
+  // The cost, stated plainly: a spoke flipped by hand does not survive the next
+  // load. It did not survive opening calibration before this either (that path
+  // re-seeds too). Durable, account-scoped flips need the server's
+  // `compass_responses.inverted` column, which no ordinary answer write fills
+  // in yet — that is the follow-up, not this fix.
+  const orientationSeededRef = useRef(false);
+  useEffect(() => {
+    if (!isLoggedIn || !userId) return;
+    if (topics.length === 0) return;
+    if (orientationSeededRef.current) return;
+    orientationSeededRef.current = true;
+    initRandomInversions(topics);
+  }, [isLoggedIn, userId, topics, initRandomInversions]);
 
   // API answer hydration: fetch /compass/answers from the server once we know
   // both the user is logged in AND topics have loaded (needed to map topic_id
