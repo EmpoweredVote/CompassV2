@@ -88,11 +88,7 @@ describe("preserveOrientation", () => {
     expect(server.calls).toHaveLength(0);
   });
 
-  it("stores only the differing topics by default", async () => {
-    // The default mode, with no caller left: both promotion and Restore pass
-    // 'every' now. Pinned so the mode cannot rot unnoticed while it exists —
-    // see the header for why nothing should pass it without proving the server
-    // holds nothing it could leave standing.
+  it("states every answered topic, explicit `false` included", async () => {
     // A map saved under one seed, with one spoke flipped by hand on top.
     const snapshot = seedInversions(SNAPSHOT_SEED, topics, {}, { "topic-4": true });
     const answers = Object.fromEntries(topics.slice(0, 6).map((t) => [t.short_title, 3]));
@@ -100,65 +96,44 @@ describe("preserveOrientation", () => {
 
     await preserveOrientation({ userId: USER_ID, topics, answers, invertedSpokes: snapshot });
 
-    const expected = answered
-      .filter((t) => !!snapshot[t.short_title] !== shouldFlip(USER_ID, t.id))
-      .map((t) => ({ topic_id: t.id, inverted: !!snapshot[t.short_title] }));
-    expect(putItems()).toHaveLength(expected.length);
-    expect(putItems()).toEqual(expect.arrayContaining(expected));
-    // The four unanswered topics draw nothing, so they are left to the seed.
-    const answeredIds = new Set(answered.map((t) => t.id));
-    expect(putItems().every((r) => answeredIds.has(r.topic_id))).toBe(true);
-  });
-
-  it("states every answered topic, explicit `false` included, under rows: 'every'", async () => {
-    const snapshot = seedInversions(SNAPSHOT_SEED, topics, {}, { "topic-4": true });
-    const answers = Object.fromEntries(topics.slice(0, 6).map((t) => [t.short_title, 3]));
-    const answered = topics.slice(0, 6);
-
-    await preserveOrientation({
-      userId: USER_ID, topics, answers, invertedSpokes: snapshot, rows: 'every',
-    });
-
     const expected = answered.map((t) => ({ topic_id: t.id, inverted: !!snapshot[t.short_title] }));
     expect(putItems()).toHaveLength(answered.length);
     expect(putItems()).toEqual(expect.arrayContaining(expected));
-    // The point of 'every': rows that merely restate the seed are still sent,
-    // as explicit booleans, because that is what overwrites a stale row.
+    // Rows that merely restate the seed are still sent, as explicit booleans,
+    // because that is what overwrites a stale row.
     expect(putItems().some((r) => r.inverted === false)).toBe(true);
-    // Still only ANSWERED topics — 'every' widens the values, not the subject.
+    // Only ANSWERED topics: the four unanswered ones draw nothing and are left
+    // to the seed. Stating every value widens the values, not the subject.
     const answeredIds = new Set(answered.map((t) => t.id));
     expect(putItems().every((r) => answeredIds.has(r.topic_id))).toBe(true);
   });
 
-  it("overwrites a stored row the snapshot contradicts, even when the diff is empty", async () => {
-    // 🔴 THE RESTORE BUG, AND IT IS HALF OF ALL RESTORES. This snapshot seed has
-    // the same character-code parity as the account's, so the account's own seed
-    // already draws the snapshot exactly — the diff is EMPTY. If Restore wrote
-    // the diff, nothing would go out, and a row this account stored earlier from
-    // a hand flip would survive and revert that spoke on the next load. 'every'
-    // states the snapshot's value for the topic outright, which is what the
-    // upsert needs to overwrite it.
+  it("writes a row for a topic the account's own seed already draws correctly", async () => {
+    // 🔴 THE CASE THAT KILLED THE DIFF, AND IT IS HALF OF ALL SIGNUPS AND
+    // RESTORES. This snapshot seed has the same character-code parity as the
+    // account's, so the account's own seed already draws the snapshot exactly
+    // and a diff against it would be EMPTY — nothing would go out, and a row
+    // this account stored earlier from a hand flip would survive and revert
+    // that spoke on the next load. The caller used to be able to ask for that
+    // diff; there is no longer anything to ask.
     const snapshot = seedInversions(AGREEING_SEED, topics, {}, {});
     const answers = Object.fromEntries(topics.slice(0, 6).map((t) => [t.short_title, 3]));
     const answered = topics.slice(0, 6);
+    // Every answered topic agrees with the seed here — assert it, so this test
+    // cannot quietly stop being the case it is named for.
+    for (const t of answered) {
+      expect(!!snapshot[t.short_title]).toBe(shouldFlip(USER_ID, t.id));
+    }
     // Whatever the server is holding for this topic, it is the opposite of the
     // snapshot; the written row has to name it and carry the snapshot's value.
     const contradicted = answered[0];
-    const snapshotValue = !!snapshot[contradicted.short_title];
 
-    // The diff really is empty — this is the case the ruling is about.
-    const differing = await preserveOrientation({
-      userId: USER_ID, topics, answers, invertedSpokes: snapshot,
-    });
-    expect(differing).toEqual([]);
-    expect(server.calls).toHaveLength(0);
-
-    await preserveOrientation({
-      userId: USER_ID, topics, answers, invertedSpokes: snapshot, rows: 'every',
-    });
+    await preserveOrientation({ userId: USER_ID, topics, answers, invertedSpokes: snapshot });
 
     expect(putItems()).toHaveLength(answered.length);
-    expect(putItems()).toContainEqual({ topic_id: contradicted.id, inverted: snapshotValue });
+    expect(putItems()).toContainEqual({
+      topic_id: contradicted.id, inverted: !!snapshot[contradicted.short_title],
+    });
   });
 
   it("resolves rather than rejecting when the write fails", async () => {

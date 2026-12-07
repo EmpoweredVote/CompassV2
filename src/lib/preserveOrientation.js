@@ -11,16 +11,9 @@
 // map is seed plus hand flips, indistinguishable, and because seedInversions
 // deletes rather than storing `false` it holds ONLY the `true` entries. Nothing
 // in it says which `true`s were the coin flip and which were the hand. So what
-// gets preserved is the PICTURE: compare what is on screen against what the new
-// seed would draw, and store a row wherever the two differ. The compass then
-// comes through unchanged.
-//
-// How many rows that is, in practice, is not "about half". `shouldFlip` hashes
-// with `hash * 31 + charCode`, and 31 is odd, so the bit it returns is the
-// parity of the character codes of `seed + topicId` — which means two seeds
-// either agree about EVERY topic or disagree about every one. A signup writes
-// no rows at all or a row for each answered topic, with about even odds. Both
-// keep the picture, which is all this promises.
+// gets preserved is the PICTURE: the orientation of every answered topic is
+// stated outright, explicit `false` included, and the compass comes through
+// unchanged because the new seed is left with no say in it.
 //
 // This does not flatten anybody's compass — the anti-goal this work is judged
 // against. The rows are derived per account from a map that is already an even
@@ -29,17 +22,17 @@
 // once, at account creation (or at an admin Restore), never on every sign-in
 // from every browser — which is the thing phase 1 fixed.
 //
-// Only ANSWERED topics get a row, in either mode below. An unanswered spoke
+// Only ANSWERED topics get a row. An unanswered spoke
 // draws nothing yet, and the account's own seed is already an even mix, so
 // leaving it to the seed stores less and biases nothing. (That is not in
 // tension with seeding from the full topic list: seeding must cover everything
 // the app can draw; a stored row only has to cover what is drawn.)
 //
-// 🔴 BOTH CALLERS PASS `rows: 'every'`, AND IT IS THE ONLY SAFE MODE.
-// Promotion used to pass `'differing'` on the reasoning that a brand-new
-// account holds no rows to contradict, so the smaller write was sufficient.
-// NOTHING ESTABLISHES THAT PRECONDITION. There is no per-topic DELETE route, so
-// a diff is only safe against a server that holds nothing for these topics:
+// 🔴 THERE IS ONE MODE, AND WRITING ONLY THE DIFFERING ROWS IS NOT A SMALLER
+// VERSION OF IT — IT IS A BUG. There is no per-topic DELETE route, so a write
+// that names only the topics the new seed would draw differently is safe ONLY
+// against a server holding nothing for the rest. Neither caller can establish
+// that:
 //
 //   Admin Restore — the account plainly may hold rows from earlier hand flips.
 //
@@ -50,24 +43,24 @@
 //   no answers in this one, on a browser where someone has since built a guest
 //   compass, passes the gate.
 //
-// In both cases a diff skips every topic where the picture happens to agree
-// with the seed, leaving the old row to revert that spoke on the next load —
-// and by the parity property above, "agrees everywhere" is not a corner case,
-// it is HALF of them. So both callers state the picture's value for every
-// answered topic, explicit `false` included, which is what the upsert needs to
-// overwrite a stale row. The spec already endorses a stored `false` (flipping a
-// spoke back the way the seed had it keeps the row; there is no delete-on-match
-// case), and this stays clear of the anti-goal, which is a UNIFORM mass write:
-// these values come from one account's own picture and are an even mix. The
-// cost is at most one extra 100-item chunk, once, per signup or restore.
+// And the topics a diff would skip are not a scattering. `shouldFlip` hashes
+// with `hash * 31 + charCode`, and 31 is odd, so the bit it returns is the
+// parity of the character codes of `seed + topicId` — two seeds therefore
+// either agree about EVERY topic or disagree about every one. "The diff is
+// empty" is not a corner case: it is HALF of all signups and half of all
+// restores, and it is precisely the half where every stale row survives to
+// revert, on the next load, the picture that was just preserved.
 //
-// `rows: 'differing'` survives as a mode with no caller. It is a candidate for
-// removal along with the parameter itself; do not reach for it without first
-// establishing, for your caller, that the server holds nothing it could leave
-// standing.
+// So this function has no choice to offer a caller. It states the picture's
+// value for every answered topic, explicit `false` included, which is what the
+// upsert needs to overwrite whatever was there. The spec already endorses a
+// stored `false` (flipping a spoke back the way the seed had it keeps the row;
+// there is no delete-on-match case), and this stays clear of the anti-goal,
+// which is a UNIFORM mass write: these values come from one account's own
+// picture and are an even mix. The cost is at most one extra 100-item chunk,
+// once, per signup or restore.
 
 import { apiFetch } from './auth';
-import { orientationDiff } from './spokeOrientation';
 import { ORIENTATION_CHUNK_SIZE } from './orientationWriter';
 
 // The server's cap per PUT, imported rather than restated: this file and
@@ -101,26 +94,21 @@ export function answeredTopicsIn(topics, answers) {
  * restore must not stop, because an orientation PUT did. A failed write is
  * silent to the user by design (see the spec) and `console.warn`s instead.
  *
- * `rows` picks which rows that is. Both callers pass 'every', which states the
- * orientation of every answered topic outright; 'differing' stores only what
- * the seed would get wrong, and has no caller left — see the header for why it
- * is not safe to reach for.
+ * Which rows that is was once a choice the caller made. It is not one: see the
+ * header. Every answered topic is stated outright, explicit `false` included.
  *
  * @param {{ userId: string|null, topics: {id: string, short_title: string}[],
  *           answers: Record<string, number>,
- *           invertedSpokes: Record<string, boolean>,
- *           rows?: 'differing' | 'every' }} args
+ *           invertedSpokes: Record<string, boolean> }} args
  */
-export async function preserveOrientation({ userId, topics, answers, invertedSpokes, rows = 'differing' }) {
+export async function preserveOrientation({ userId, topics, answers, invertedSpokes }) {
   // No account, nothing to store against. A guest's flips live in state and
   // localStorage until there is one.
   if (!userId) return [];
 
-  const subject = answeredTopicsIn(topics, answers);
   const map = invertedSpokes || {};
-  const items = rows === 'every'
-    ? subject.map((topic) => ({ topicId: topic.id, inverted: !!map[topic.short_title] }))
-    : orientationDiff(String(userId), subject, map);
+  const items = answeredTopicsIn(topics, answers)
+    .map((topic) => ({ topicId: topic.id, inverted: !!map[topic.short_title] }));
 
   for (let i = 0; i < items.length; i += ORIENTATION_CHUNK_SIZE) {
     const chunk = items.slice(i, i + ORIENTATION_CHUNK_SIZE);

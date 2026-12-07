@@ -1,14 +1,15 @@
 // Restore Stances has to put the compass back the way it was SAVED, and keep it
 // that way past the next load.
 //
-// 🔴 THE DIFF THAT IS RIGHT FOR SIGNUP IS WRONG HERE. A fresh account holds no
-// orientation rows, so storing only what disagrees with its seed is enough. An
-// account using Restore may hold rows from earlier hand flips, and there is no
-// per-topic DELETE route — so a topic where the snapshot happens to agree with
-// the seed produces no row, and the old one survives to revert that spoke on
+// 🔴 A DIFF AGAINST THE SEED IS NOT ENOUGH, HERE OR ANYWHERE. An account using
+// Restore may hold rows from earlier hand flips, and there is no per-topic
+// DELETE route — so a topic where the snapshot happens to agree with the seed
+// would produce no row, and the old one would survive to revert that spoke on
 // the next load. Because `shouldFlip` is parity-additive (see
 // lib/preserveOrientation.js), "agrees everywhere" is not a corner case: it is
-// half of all restores. Restore therefore states every answered topic outright.
+// half of all restores. preserveOrientation therefore states every answered
+// topic outright, for this caller and for signup alike — it has one mode, and
+// this file is where the restore half of that is pinned.
 //
 // The second half is the session you are already in: the context re-seeds from
 // its override map whenever a calibration screen runs, so the restored picture
@@ -60,7 +61,7 @@ const { default: Layout } = await import("./Layout.jsx");
 
 const USER_ID = "7f3a1c2e-0000-4000-8000-000000000001";
 // Same character-code parity as USER_ID, so the account's own seed already
-// draws this snapshot: the diff is empty and only `rows: 'every'` writes.
+// draws this snapshot: a diff against it would be empty and write nothing.
 const AGREEING_SEED = "guest-5c1d4b2a";
 
 const topics = Array.from({ length: 10 }, (_, i) => ({

@@ -26,7 +26,8 @@
 // satisfies it. A diff would then skip every topic where the snapshot happens to
 // agree with the seed — which, by the parity property below, is HALF of all
 // such promotions — and leave the old row to revert that spoke on the next
-// load. That is the restore bug, on the other caller.
+// load. That is the restore bug, on the other caller. The choice is gone with
+// it: preserveOrientation has one mode and nothing to pass.
 //
 // CombinedPage hands its promotion writer to useEvContextPromotion; the writer
 // itself lives in lib/compassPromote.js so this file does not have to mount a

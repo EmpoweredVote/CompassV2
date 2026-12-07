@@ -233,14 +233,15 @@ function Layout({ children }) {
     // restore outlast the next load — without it the spokes come back the way
     // the seed wants them and the restore looks like it half-worked.
     //
-    // `rows: 'every'`, NOT a diff against the seed — the mode signup promotion
-    // passes too. This account may already hold rows from earlier hand flips
-    // and there is no per-topic DELETE route, so a diff would skip every topic
-    // where the snapshot agrees with the seed and leave the old row to revert
-    // it. By the parity property in lib/preserveOrientation.js, "agrees
-    // everywhere" is half of all restores.
+    // It writes every answered topic, never a diff against the seed: this
+    // account may already hold rows from earlier hand flips and there is no
+    // per-topic DELETE route, so a diff would skip every topic where the
+    // snapshot agrees with the seed and leave the old row to revert it. By the
+    // parity property in lib/preserveOrientation.js, "agrees everywhere" is
+    // half of all restores. The function has one mode for that reason; there is
+    // nothing to pass here.
     const orientationWrite = preserveOrientation({
-      userId, topics, answers: ans, invertedSpokes: inv, rows: 'every',
+      userId, topics, answers: ans, invertedSpokes: inv,
     });
     syncPromises.push(orientationWrite);
     syncPromises.push(

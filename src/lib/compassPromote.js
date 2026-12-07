@@ -70,20 +70,18 @@ export function makeCompassPromoteWriter({
     // failed promotion, and the answers are already on the server by the time
     // it runs.
     //
-    // 🔴 `rows: 'every'`, NOT A DIFF AGAINST THE NEW SEED. The diff is only
-    // sufficient if the account holds no orientation rows, and nothing here
-    // establishes that. useEvContextPromotion fires on "the API has no answers
-    // AND ev-context has a populated guest compass" — neither of which means
-    // the account was created a second ago. Orientation is season-less while
-    // answers are scoped to the open season, so an account holding rows from an
-    // earlier season, on a browser where someone has since built a guest
-    // compass, satisfies the gate. A diff would then skip every topic where the
-    // guest's picture happens to agree with the new seed — half of all such
-    // promotions, by the parity property in preserveOrientation.js — and leave
-    // the stale row to revert that spoke on the next load. The cost of 'every'
-    // is at most one extra 100-item chunk, once, at signup.
+    // 🔴 IT WRITES EVERY ANSWERED TOPIC, NOT A DIFF AGAINST THE NEW SEED, AND
+    // THAT IS NOT NEGOTIABLE FROM HERE — preserveOrientation has one mode. A
+    // diff would be sufficient only if the account held no orientation rows,
+    // and nothing here establishes that. useEvContextPromotion fires on "the
+    // API has no answers AND ev-context has a populated guest compass" —
+    // neither of which means the account was created a second ago. Orientation
+    // is season-less while answers are scoped to the open season, so an account
+    // holding rows from an earlier season, on a browser where someone has since
+    // built a guest compass, satisfies the gate. The skipped rows would then
+    // revert those spokes on the next load. See preserveOrientation.js.
     const orientationRows = await preserveOrientation({
-      userId, topics, answers: ans, invertedSpokes: inv, rows: 'every',
+      userId, topics, answers: ans, invertedSpokes: inv,
     });
 
     // Mirror into local context so the chart/library reflect the new answers
