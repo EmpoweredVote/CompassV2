@@ -369,6 +369,27 @@ describe("the overrides leave with the compass they belong to", () => {
     expect(ctx.invertedSpokes[seedFlipped.short_title]).toBeUndefined();
   });
 
+  it("re-reads when the topic list changes while a read is in the air", async () => {
+    // The cancellation above must not become a way to LOSE a good read. The
+    // effect also re-runs when `topics` changes identity (an admin edit, a
+    // retry), and the hydration guard would otherwise stop the re-run from
+    // fetching again — leaving the account drawn from the bare seed for the
+    // rest of the session, which is the symptom this feature exists to end.
+    let land;
+    server.holdOrientationGet = new Promise((resolve) => { land = resolve; });
+    server.orientationRows = [{ topic_id: seedUpright.id, inverted: true }];
+
+    await mountAndSettle();
+    expect(ctx.invertedSpokes[seedUpright.short_title]).toBeUndefined();
+
+    // A new topic list, same owner. The second read is not held up.
+    server.holdOrientationGet = null;
+    await act(async () => { ctx.setTopics(topics.map((t) => ({ ...t }))); });
+    await act(async () => { land(); await new Promise((r) => setTimeout(r, 30)); });
+
+    expect(ctx.invertedSpokes[seedUpright.short_title]).toBe(true);
+  });
+
   it("re-reads for a second account and keeps nothing from the first", async () => {
     localStorage.setItem("guestId", GUEST_ID);
     server.orientationRows = [{ topic_id: leakProbe.id, inverted: true }];

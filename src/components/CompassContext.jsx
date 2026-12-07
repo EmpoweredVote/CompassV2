@@ -510,6 +510,7 @@ export function CompassProvider({ children }) {
     orientationHydratedRef.current = true;
 
     let cancelled = false;
+    let settled = false;
     apiFetch('/compass/orientation').then(async (res) => {
       if (cancelled) return;
       if (!res || !res.ok) return;
@@ -548,9 +549,18 @@ export function CompassProvider({ children }) {
       // swallow a TypeError in the mapping above, and the only symptom would be
       // a compass quietly drawn from the seed.
       console.warn('Could not load spoke orientation', err);
-    });
+    }).finally(() => { settled = true; });
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      // Cancelling must not become a way to LOSE a read. This effect also
+      // re-runs when `topics` changes identity (an admin edit, a retry), and
+      // the guard would stop the re-run fetching again — leaving the account
+      // drawn from the bare seed for the rest of the session. So a read
+      // abandoned before it settled releases the guard; the re-run reads again,
+      // and on sign-out the re-run returns at the top anyway.
+      if (!settled) orientationHydratedRef.current = false;
+    };
     // `orientationOwner` is what this read belongs to. It is derived from
     // isLoggedIn and userId, which are listed too, so it adds no re-runs — it
     // is named so that a later trim of this list cannot quietly take the
