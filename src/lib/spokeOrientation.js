@@ -60,7 +60,7 @@ export function seedInversions(seed, topicsArray, prev, overrides) {
     } else {
       delete next[topic.short_title];
     }
-    if (overrides && Object.hasOwn(overrides, topic.short_title)) {
+    if (overrides && Object.prototype.hasOwnProperty.call(overrides, topic.short_title)) {
       if (overrides[topic.short_title]) {
         next[topic.short_title] = true;
       } else {
