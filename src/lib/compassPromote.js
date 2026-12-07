@@ -17,16 +17,23 @@
 // pages/CombinedPage.promoteOrientation.test.jsx.
 
 import { apiFetch } from './auth';
-import { preserveOrientation } from './preserveOrientation';
+import { preserveOrientation, toShortTitleMap } from './preserveOrientation';
 
 /**
  * Build the `apiWriter` useEvContextPromotion calls with the guest's compass.
  *
  * @param {{ topics: {id: string, short_title: string}[], userId: string|null,
  *           setAnswers: Function, setInvertedSpokes: Function,
- *           setWriteIns: Function }} deps
+ *           setWriteIns: Function, setSpokeOrientations: Function }} deps
  */
-export function makeCompassPromoteWriter({ topics, userId, setAnswers, setInvertedSpokes, setWriteIns }) {
+export function makeCompassPromoteWriter({
+  topics,
+  userId,
+  setAnswers,
+  setInvertedSpokes,
+  setWriteIns,
+  setSpokeOrientations,
+}) {
   return async (compassPayload) => {
     const ans = (compassPayload && (compassPayload.answers || compassPayload.a)) || {};
     const inv = (compassPayload && (compassPayload.invertedSpokes || compassPayload.i)) || {};
@@ -61,7 +68,9 @@ export function makeCompassPromoteWriter({ topics, userId, setAnswers, setInvert
     // through unchanged. This runs AFTER the answers and cannot reject: a
     // failed orientation write must not turn a saved compass into a failed
     // promotion, and the answers are already on the server by the time it runs.
-    await preserveOrientation({ userId, topics, answers: ans, invertedSpokes: inv });
+    const orientationRows = await preserveOrientation({
+      userId, topics, answers: ans, invertedSpokes: inv,
+    });
 
     // Mirror into local context so the chart/library reflect the new answers
     // without a reload. This is layered on top of the hook's authed-slice
@@ -72,6 +81,24 @@ export function makeCompassPromoteWriter({ topics, userId, setAnswers, setInvert
     }
     if (Object.keys(writeIns).length > 0) {
       setWriteIns((prev) => ({ ...prev, ...writeIns }));
+    }
+
+    // 🔴 THE DRAWN MAP ALONE IS NOT ENOUGH. setInvertedSpokes above paints the
+    // guest's picture, but the context re-seeds from `orientationOverrides`
+    // whenever a calibration screen calls initRandomInversions — and those
+    // overrides are empty on a fresh account until the next load hydrates the
+    // rows just written. The spokes would then revert mid-session, which is the
+    // very thing this task exists to prevent, merely moved later. Recording the
+    // rows as overrides closes that window.
+    //
+    // The cost is one duplicate upsert of the same values, because
+    // setSpokeOrientations also writes through. That is accepted deliberately:
+    // it is one extra request, once, at account creation, the values are
+    // identical, and the writer coalesces per topic. The awaited PUT above
+    // stays because it is the durable guarantee — this call is fire-and-forget
+    // and would tell us nothing about whether the rows landed.
+    if (setSpokeOrientations && orientationRows.length > 0) {
+      setSpokeOrientations(toShortTitleMap(topics, orientationRows));
     }
   };
 }

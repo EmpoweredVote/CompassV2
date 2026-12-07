@@ -351,6 +351,7 @@ function CombinedPage() {
     setAnswers,
     setInvertedSpokes,
     setWriteIns,
+    setSpokeOrientations,
   });
   const {
     shouldPrompt: promoteCompassShouldPrompt,

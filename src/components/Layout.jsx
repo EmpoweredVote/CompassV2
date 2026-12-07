@@ -6,13 +6,13 @@ import { useTheme } from "../ThemeProvider";
 import ReturnBanner from "./ReturnBanner";
 import { apiFetch, signOut } from "../lib/auth";
 import { isWriteIn } from "../lib/writeIn";
-import { preserveOrientation } from "../lib/preserveOrientation";
+import { preserveOrientation, toShortTitleMap } from "../lib/preserveOrientation";
 
 function Layout({ children }) {
   const navigate = useNavigate();
   const location = useLocation();
   const { isDark, toggle: toggleDark } = useTheme();
-  const { topics, selectedTopics, setSelectedTopics, activeLensKey, answers, setAnswers, writeIns, setWriteIns, invertedSpokes, setInvertedSpokes, clearCompassEverywhere, isLoggedIn, isAdmin, username, userId, setIsLoggedIn, authChecking, setCompassVersion } = useCompass();
+  const { topics, selectedTopics, setSelectedTopics, activeLensKey, answers, setAnswers, writeIns, setWriteIns, invertedSpokes, setInvertedSpokes, setSpokeOrientations, clearCompassEverywhere, isLoggedIn, isAdmin, username, userId, setIsLoggedIn, authChecking, setCompassVersion } = useCompass();
 
   const logout = async () => {
     // Clears the session cookie, then the in-memory token (audit F6-04).
@@ -229,13 +229,19 @@ function Layout({ children }) {
     });
     // The snapshot's `invertedSpokes` is the same seed-plus-flips shape a guest's
     // map is: it records the picture, not the hand, and it was seeded under
-    // whatever seed was in force when Save ran. Writing the rows that make the
-    // account's own seed redraw that picture is what makes the restore outlast
-    // the next load — without it the spokes come back the way the seed wants
-    // them and the restore looks like it half-worked.
-    syncPromises.push(
-      preserveOrientation({ userId, topics, answers: ans, invertedSpokes: inv })
-    );
+    // whatever seed was in force when Save ran. Storing it is what makes the
+    // restore outlast the next load — without it the spokes come back the way
+    // the seed wants them and the restore looks like it half-worked.
+    //
+    // `rows: 'every'`, NOT the diff that signup uses. This account may already
+    // hold rows from earlier hand flips and there is no per-topic DELETE route,
+    // so a diff would skip every topic where the snapshot agrees with the seed
+    // and leave the old row to revert it. By the parity property in
+    // lib/preserveOrientation.js, "agrees everywhere" is half of all restores.
+    const orientationWrite = preserveOrientation({
+      userId, topics, answers: ans, invertedSpokes: inv, rows: 'every',
+    });
+    syncPromises.push(orientationWrite);
     syncPromises.push(
       apiFetch('/compass/selected-topics', {
         method: 'PUT',
@@ -252,6 +258,16 @@ function Layout({ children }) {
     setAnswers(ans);
     setWriteIns(wi);
     setInvertedSpokes(inv);
+    // The drawn map above is only half of it: the context re-seeds from its
+    // override map whenever a calibration screen calls initRandomInversions, so
+    // a restored picture that is not recorded as overrides reverts mid-session.
+    // Recording exactly the rows that were written keeps screen and server
+    // saying the same thing. It costs one duplicate upsert of the same values —
+    // accepted; see the note in lib/compassPromote.js.
+    const orientationRows = await orientationWrite;
+    if (orientationRows.length > 0) {
+      setSpokeOrientations(toShortTitleMap(topics, orientationRows));
+    }
     setSelectedTopics(sel);
     setCompassVersion((v) => v + 1);
     navigate('/results');

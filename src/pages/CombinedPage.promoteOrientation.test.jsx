@@ -75,13 +75,17 @@ const answerPosts = () =>
   server.calls.filter((c) => c.url.includes("/compass/answers") && c.options?.method === "POST");
 const putItems = () => orientationPuts().flatMap((c) => JSON.parse(c.options.body).items);
 
+let setSpokeOrientations;
+
 function runPromotion({ invertedSpokes, payloadTopics = topics, payloadAnswers = answers, writeIns = {} }) {
+  setSpokeOrientations = vi.fn();
   const writer = makeCompassPromoteWriter({
     topics: payloadTopics,
     userId: NEW_USER_ID,
     setAnswers: vi.fn(),
     setInvertedSpokes: vi.fn(),
     setWriteIns: vi.fn(),
+    setSpokeOrientations,
   });
   return writer({ answers: payloadAnswers, invertedSpokes, writeIns });
 }
@@ -172,6 +176,41 @@ describe("promotion preserves the compass on screen", () => {
 
     expect(orientationPuts()).toHaveLength(0);
     expect(answerPosts()).toHaveLength(answeredTitles.length);
+  });
+
+  it("brings the drawn compass in line with the rows it just wrote", async () => {
+    // 🔴 THE SERVER ROWS ARE ONLY HALF THE PROMISE. The context re-seeds from
+    // its override map whenever a calibration screen calls initRandomInversions,
+    // and on a fresh account that map is empty until the next load hydrates the
+    // rows. Without this the spokes revert mid-session — the bug this task
+    // exists to prevent, moved later rather than fixed.
+    const onScreen = seedInversions(GUEST_ID, topics, {}, { "topic-1": true, "topic-2": false });
+
+    await runPromotion({ invertedSpokes: onScreen });
+
+    const rows = putItems();
+    const titleById = new Map(topics.map((t) => [t.id, t.short_title]));
+    const written = Object.fromEntries(rows.map((r) => [titleById.get(r.topic_id), r.inverted]));
+
+    expect(setSpokeOrientations).toHaveBeenCalledTimes(1);
+    const applied = setSpokeOrientations.mock.calls[0][0];
+    expect(applied).toEqual(written);
+
+    // And what the context will redraw from those overrides is the guest's
+    // picture, which is the property the rows exist for.
+    const redrawn = seedInversions(NEW_USER_ID, answeredTopics, {}, applied);
+    for (const t of answeredTopics) {
+      expect(!!redrawn[t.short_title]).toBe(!!onScreen[t.short_title]);
+    }
+  });
+
+  it("leaves the context alone when the seeds already agree and nothing was written", async () => {
+    const onScreen = seedInversions(AGREEING_GUEST_ID, topics, {}, {});
+
+    await runPromotion({ invertedSpokes: onScreen });
+
+    expect(orientationPuts()).toHaveLength(0);
+    expect(setSpokeOrientations).not.toHaveBeenCalled();
   });
 
   it("chunks at 100 rows per request", async () => {
