@@ -18,6 +18,7 @@
 - **No mass UPDATE of existing rows, ever.** A uniform orientation re-introduces the left/right bias the random inversion exists to prevent.
 - **`inform.compass_responses.inverted` is not touched** — not dropped, not re-typed, not backfilled. Clients stop sending it; the column stays.
 - Every SQL statement in the new service carries `WHERE owner_id = $1`. That predicate is the enforcement; RLS is not (`ev_api` bypasses it).
+- **Always seed from the FULL topic list, never from the displayed subset.** `seedInversions` only computes entries for the topics it is handed, so seeding from the selected 8 (or from a lens, or from a comparison's best-match subset) and then drawing a wider set leaves the extras upright — every one of them the same way round, which is the bias this mechanism exists to prevent. Orientation is a pure function of `(userId, topicId)`, so covering all ~60 costs nothing and stores nothing.
 - `shouldFlip` and `inversionSeed` must stay byte-identical across EV-CompassV2 and essentials-transition. The frozen-vector tests (Tasks 4 and 9) use the **same table of values** in both repos.
 - Batch cap is **100** items per `PUT`, client chunks at 100. Not 50: Season 2 asks 60 questions and Stance Max writes all of them.
 - Smoke runs are expensive on this machine (~208MB per Chrome profile, disk ~96% full). Iterate with `--only`; run the full suite once at the gate.
@@ -30,6 +31,7 @@
 3. **Two quick flips of the same spoke** — the server ends holding the value the user last chose, not whichever request happened to land second. *Test in Task 5.*
 4. **A 60-item batch** (Stance Max in full calibration, Season 2) — `200`, not a `422` that silently drops every flip. *Test in Task 3.*
 5. **A signed-out flip** — stays in `localStorage` and makes no network call at all. *Test in Task 6.*
+6. **A spoke drawn that the user never selected** — a lens topic, or a comparison topic chosen because the official answered it. It is oriented from the seed like any other, identically in both apps, and never defaults upright. *Tests in Tasks 6 and 10.*
 
 ---
 
@@ -338,6 +340,7 @@ Extending the existing harness in `CompassContext.orientation.test.jsx` (its `ap
 - **A stored row for a topic id not in `topics` is ignored** without throwing. (Review Focus 2.)
 - **Signed out, `toggleSpokeOrientation` makes no `apiFetch` call** and still updates state and `localStorage`. (Review Focus 5.)
 - `clearCompassEverywhere()` empties the overrides too.
+- **Orientation covers every topic, not the selected ones** — after sign-in, a topic outside `selectedTopics` carries the same orientation `shouldFlip` gives it, so a lens or a comparison can draw it without it coming out upright. (Review Focus 6.)
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
@@ -502,6 +505,7 @@ git commit -m "feat(compass): Essentials computes spoke orientation itself"
 In `src/lib/compass.test.js`:
 - `fetchSpokeOrientation` returns the rows on `200`.
 - It returns `[]` on a failed request, like `fetchUserAnswers` does.
+- **A topic the user never selected — the shape a comparison produces when the official has answered a different set — is oriented from the seed, and matches what EV-CompassV2's `shouldFlip` gives for the same `(userId, topicId)`.** Assert against the frozen vectors, not against a second implementation. (Review Focus 6.)
 
 - [ ] **Step 2: Run to verify they fail**
 
@@ -511,6 +515,8 @@ Expected: FAIL.
 - [ ] **Step 3: Implement the fetch and rewire the authed branch**
 
 In the authed-api branch, replace `inverted = carryInversion(sharedSeen, loadGuestCompass())` with the seed laid under the stored overrides: `seedInversions(inversionSeed({ isLoggedIn: true, userId: authedUser.id }), topics, {}, overrides)`, where `overrides` is the fetched rows mapped `topic_id → short_title`. On a failed fetch the seed alone stands.
+
+`topics` here is the **full** list from `sharedTopics()` (the same value passed to `setAllTopics`), never the user's selected set or a lens's. Comparison views draw whichever topics the official has answered, which is routinely not the user's chosen eight; seeding narrow would leave every one of those extras upright. This is the global constraint, and it is the reason this task's third test exists.
 
 The guest branches keep `carryInversion` — guests have no account seed and this app does not calibrate.
 
