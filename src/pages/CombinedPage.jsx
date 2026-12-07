@@ -325,6 +325,7 @@ function CombinedPage() {
     setCompareAnswers,
     invertedSpokes,
     setInvertedSpokes,
+    toggleSpokeOrientation,
     isLoggedIn,
     userId,
     topicsLoaded,
@@ -2085,12 +2086,7 @@ function CombinedPage() {
                       darkMode={isDark}
                       replacedSpokes={compareReplacedSpokes}
                       boldOriginalSpokes={!!comparePol}
-                      onToggleInversion={(topic) => {
-                        setInvertedSpokes((prev) => ({
-                          ...prev,
-                          [topic]: !prev[topic],
-                        }));
-                      }}
+                      onToggleInversion={(topic) => toggleSpokeOrientation(topic)}
                       onReplaceTopic={handleSpokeClick}
                     />
                   )
@@ -2164,12 +2160,7 @@ function CombinedPage() {
                     darkMode={isDark}
                     replacedSpokes={compareReplacedSpokes}
                     boldOriginalSpokes={!!comparePol}
-                    onToggleInversion={(topic) => {
-                      setInvertedSpokes((prev) => ({
-                        ...prev,
-                        [topic]: !prev[topic],
-                      }));
-                    }}
+                    onToggleInversion={(topic) => toggleSpokeOrientation(topic)}
                     onReplaceTopic={handleSpokeClick}
                   />
                 )

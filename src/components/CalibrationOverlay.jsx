@@ -785,6 +785,8 @@ export default function CalibrationOverlay({ onComplete, onSkip, resumeMode = fa
     setWriteIns,
     invertedSpokes,
     setInvertedSpokes,
+    toggleSpokeOrientation,
+    setSpokeOrientations,
     initRandomInversions,
     isLoggedIn,
     lenses,
@@ -1321,6 +1323,7 @@ export default function CalibrationOverlay({ onComplete, onSkip, resumeMode = fa
     // was, so there is nothing to prune — and the skipped questions may not be
     // on it at all.
     if (!isRecalibration && unansweredIds.length > 0) {
+      // A flip is a setting: pruning is local only and deletes no stored row, so a topic that returns comes back as its owner last set it.
       setInvertedSpokes((prev) => {
         const updated = { ...prev };
         for (const id of unansweredIds) {
@@ -1356,6 +1359,7 @@ export default function CalibrationOverlay({ onComplete, onSkip, resumeMode = fa
     // skipped questions keep whatever answer they already had.
     if (!isRecalibration && unansweredIds.length > 0) {
       if (!window.confirm("You have unanswered topics. They'll be removed from your compass. Continue?")) return;
+      // A flip is a setting: pruning is local only and deletes no stored row, so a topic that returns comes back as its owner last set it.
       setInvertedSpokes((prev) => {
         const updated = { ...prev };
         for (const id of unansweredIds) {
@@ -1442,41 +1446,33 @@ export default function CalibrationOverlay({ onComplete, onSkip, resumeMode = fa
   };
 
   const handleStanceMax = () => {
-    setInvertedSpokes((prev) => {
-      const next = { ...prev };
-      for (const id of pickedTopics) {
-        const topic = topics.find((t) => t.id === id);
-        if (!topic) continue;
-        const val = answers[topic.short_title];
-        if (val == null || val <= 0) continue;
-        const isInverted = !!next[topic.short_title];
-        const displayVal = isInverted ? 6 - val : val;
-        if (displayVal < 3) {
-          if (val < 3) next[topic.short_title] = true;
-          else delete next[topic.short_title];
-        }
-      }
-      return next;
-    });
+    // One batched write naming only the spokes this changes (never the whole map).
+    const changes = {};
+    for (const id of pickedTopics) {
+      const topic = topics.find((t) => t.id === id);
+      if (!topic) continue;
+      const val = answers[topic.short_title];
+      if (val == null || val <= 0) continue;
+      const isInverted = !!invertedSpokes[topic.short_title];
+      const displayVal = isInverted ? 6 - val : val;
+      if (displayVal < 3) changes[topic.short_title] = val < 3;
+    }
+    if (Object.keys(changes).length > 0) setSpokeOrientations(changes);
   };
 
   const handleStanceMin = () => {
-    setInvertedSpokes((prev) => {
-      const next = { ...prev };
-      for (const id of pickedTopics) {
-        const topic = topics.find((t) => t.id === id);
-        if (!topic) continue;
-        const val = answers[topic.short_title];
-        if (val == null || val <= 0) continue;
-        const isInverted = !!next[topic.short_title];
-        const displayVal = isInverted ? 6 - val : val;
-        if (displayVal > 3) {
-          if (val > 3) next[topic.short_title] = true;
-          else delete next[topic.short_title];
-        }
-      }
-      return next;
-    });
+    // One batched write naming only the spokes this changes (never the whole map).
+    const changes = {};
+    for (const id of pickedTopics) {
+      const topic = topics.find((t) => t.id === id);
+      if (!topic) continue;
+      const val = answers[topic.short_title];
+      if (val == null || val <= 0) continue;
+      const isInverted = !!invertedSpokes[topic.short_title];
+      const displayVal = isInverted ? 6 - val : val;
+      if (displayVal > 3) changes[topic.short_title] = val > 3;
+    }
+    if (Object.keys(changes).length > 0) setSpokeOrientations(changes);
   };
 
   const handlePickDragEnd = ({ active, over }) => {
@@ -2516,12 +2512,7 @@ export default function CalibrationOverlay({ onComplete, onSkip, resumeMode = fa
                 activeSpoke={currentTopic?.short_title}
                 writeIns={writeIns}
                 darkMode={isDark}
-                onToggleInversion={(topic) =>
-                  setInvertedSpokes((prev) => ({
-                    ...prev,
-                    [topic]: !prev[topic],
-                  }))
-                }
+                onToggleInversion={(topic) => toggleSpokeOrientation(topic)}
               />
               {/* Stance Max / Min — icon-only, top-right corner (past 2:00) */}
               <div className="absolute top-[12%] right-0 flex flex-col gap-1.5">
@@ -2668,9 +2659,7 @@ export default function CalibrationOverlay({ onComplete, onSkip, resumeMode = fa
                 invertedSpokes={invertedSpokes}
                 writeIns={writeIns}
                 darkMode={isDark}
-                onToggleInversion={(topic) =>
-                  setInvertedSpokes((prev) => ({ ...prev, [topic]: !prev[topic] }))
-                }
+                onToggleInversion={(topic) => toggleSpokeOrientation(topic)}
               />
             </div>
           </div>
