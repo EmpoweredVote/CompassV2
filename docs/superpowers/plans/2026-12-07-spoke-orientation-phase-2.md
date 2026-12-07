@@ -12,7 +12,11 @@
 
 ## Global Constraints
 
-- Three repos, three branches, three PRs: `C:\EV-Accounts` (from `origin/master`), `C:\EV-CompassV2` (from `origin/main`), `C:\essentials-transition` (from `origin/main`). `git fetch --all` first in each.
+- **Execution:** subagent-driven (chosen 2026-12-07) — a fresh subagent per task, a fresh reviewer between tasks, one whole-branch review at the end.
+- Three repos, three branches, three PRs. `git fetch --all` first in each.
+  - `C:\EV-CompassV2` — branch from **local `main`**, not `origin/main`. Local main carries this plan and its spec in three unpushed commits (`377d700`, `76857c6`, `41ace57`); branching from `origin/main` deletes both files out of the working tree. They ride along in this repo's PR.
+  - `C:\EV-Accounts` — from `origin/master`.
+  - `C:\essentials-transition` — from `origin/main`.
 - **Migration number:** take the next free `CC_` number after fetching, and say out loud in the PR which number was free and what the highest existing one was. `CC_0600` was the highest on `origin/master` when the spec was written — do not trust that figure. `npm run check:migrations` must pass.
 - **Nothing in this work may write to `inform.compass_change_history`.** It is a full audit log of answer changes; an orientation write is not an answer change.
 - **No mass UPDATE of existing rows, ever.** A uniform orientation re-introduces the left/right bias the random inversion exists to prevent.
