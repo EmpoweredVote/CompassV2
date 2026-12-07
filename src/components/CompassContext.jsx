@@ -5,6 +5,7 @@ import { evContext } from '@empoweredvote/ev-ui';
 import { LENSES, normalizeApiLens } from '../lib/lenses';
 import { shouldSyncCompass, compassToPublish, buildSharedAnswers } from '../lib/compassSync';
 import { inversionSeed, seedInversions } from '../lib/spokeOrientation';
+import { makeOrientationWriter } from '../lib/orientationWriter';
 import {
   readGuestLenses, writeGuestLenses, clearGuestLenses,
   mergeLensSets, regenerateConflictingKeys, toPutPayload,
@@ -51,6 +52,38 @@ function sameArray(a, b) {
 // exists because payload size was blamed for a TDZ crash in ev-ui; see
 // smoke/README.md for what is and is not established about that.
 const MAX_SHARED_ANSWERS = 16;
+
+/**
+ * One PUT of spoke orientations.
+ *
+ * This is the ONLY place the client's camelCase `{ topicId, inverted }` becomes
+ * the API's `{ topic_id, inverted }`. `short_title -> topic_id` is resolved one
+ * step earlier, in setSpokeOrientations, so the writer coalesces per topic on
+ * the id the server stores rather than on a display key — see orientationWriter.
+ *
+ * `keepalive` so a flip made on the way out of the page still lands: the request
+ * survives the document being torn down. It only saves what is already on the
+ * wire — a value the writer is holding behind an in-flight request is still lost
+ * — and the 64KB keepalive body limit is far above a 100-item chunk of uuids.
+ *
+ * Rejects on a non-OK response so the writer logs it. A failed orientation write
+ * is deliberately silent to the user (see the spec): the batch paths carry sixty
+ * spokes, and a toast for each would be worse than the thing it reports.
+ */
+function putOrientation(items) {
+  return apiFetch('/compass/orientation', {
+    method: 'PUT',
+    keepalive: true,
+    body: JSON.stringify({
+      items: items.map(({ topicId, inverted }) => ({ topic_id: topicId, inverted: !!inverted })),
+    }),
+  }).then((res) => {
+    if (!res || !res.ok) {
+      throw new Error(`orientation write failed (${res ? res.status : 'no response'})`);
+    }
+    return res;
+  });
+}
 
 const CompassContext = createContext();
 
@@ -127,6 +160,33 @@ export function CompassProvider({ children }) {
     () => safeParse(localStorage.getItem("invertedSpokes"), {})
   );
 
+  // Spokes this person flipped BY HAND, `{ [short_title]: boolean }`.
+  //
+  // The seed is a coin flip on (userId, topicId), so re-seeding is the only way
+  // to draw a compass that is still half the other way round — and re-seeding is
+  // exactly what used to throw a hand flip away. These are laid over the seed on
+  // every re-seed, so a flip outlives calibration, a reload, another device and
+  // a season rollover. They are read from the account at sign-in and written
+  // back the moment one changes.
+  //
+  // Unlike `invertedSpokes`, this map DOES hold `false`: the key means "the
+  // person said so", and saying "leave this one upright" is a real thing to say
+  // about a spoke the seed flips. Absence means "no opinion — use the seed".
+  const [orientationOverrides, setOrientationOverrides] = useState({});
+  // Read inside initRandomInversions, which is a stable callback handed to three
+  // screens as a mount-effect dependency. State would give it a new identity
+  // every time an override changed and re-run the seeding mid-calibration; the
+  // ref lets it see the current overrides without ever changing identity.
+  const orientationOverridesRef = useRef(orientationOverrides);
+  orientationOverridesRef.current = orientationOverrides;
+
+  // One writer per provider: it is what keeps two quick flips of the same spoke
+  // from landing out of order (see lib/orientationWriter.js).
+  const orientationWriterRef = useRef(null);
+  if (orientationWriterRef.current === null) {
+    orientationWriterRef.current = makeOrientationWriter(putOrientation);
+  }
+
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [username, setUsername] = useState(null);
@@ -172,6 +232,12 @@ export function CompassProvider({ children }) {
     setAnswers({});
     setWriteIns({});
     setInvertedSpokesRaw({});
+    // The hand flips go with the compass. Leaving them would let a flip the
+    // user just cleared walk straight back in on the next re-seed, which is the
+    // one thing a reset must not do. The eager ref write matters: the next
+    // initRandomInversions may run before this render commits.
+    setOrientationOverrides({});
+    orientationOverridesRef.current = {};
     setSelected([]);
     setClearedAt(Date.now());
   }, []);
@@ -192,13 +258,18 @@ export function CompassProvider({ children }) {
   // same account+topic always produces the same result) and explicitly clears
   // topics that should NOT be flipped, so an orientation seeded from an earlier
   // seed cannot survive as a stale `true`.
+  //
+  // Hand flips are laid over the result, so re-seeding no longer discards them.
+  // Read from the ref, not from state: this callback must keep one identity for
+  // the whole session (see the ref's declaration).
   const initRandomInversions = useCallback((topicsArray) => {
     const seed = inversionSeed({
       isLoggedIn: isLoggedInRef.current,
       userId: userIdRef.current,
       guestId: getOrCreateGuestId(),
     });
-    setInvertedSpokesRaw((prev) => seedInversions(seed, topicsArray, prev));
+    const overrides = orientationOverridesRef.current;
+    setInvertedSpokesRaw((prev) => seedInversions(seed, topicsArray, prev, overrides));
   }, []);
 
   // Persist answers to localStorage on every change
@@ -352,11 +423,20 @@ export function CompassProvider({ children }) {
   // initRandomInversions, so nothing else would ever replace it. It runs once
   // per session and is deterministic, so a reload lands on the same compass.
   //
-  // The cost, stated plainly: a spoke flipped by hand does not survive the next
-  // load. It did not survive opening calibration before this either (that path
-  // re-seeds too). Durable, account-scoped flips need the server's
-  // `compass_responses.inverted` column, which no ordinary answer write fills
-  // in yet — that is the follow-up, not this fix.
+  // A spoke flipped by hand used to die here: this re-seed, and the one every
+  // calibration screen runs, recomputed the map from the coin flip and threw the
+  // flip away. It no longer does — hand flips live in `orientationOverrides`,
+  // are laid over the seed by initRandomInversions, and are read back from the
+  // account below. The flip is stored on its own table, NOT on the answer row:
+  // `inform.compass_responses` is unique on (user_id, topic_id, season_id), so
+  // anything kept there is re-randomised at the next season rollover.
+  //
+  // `topics` and not `selectedTopics`: orientation must cover every topic the
+  // app can draw. A lens, or a comparison picking topics the official answered,
+  // draws spokes the user never selected — and a topic with no entry is drawn
+  // upright, so seeding the eight on screen would leave every other spoke the
+  // same way round. That is the bias the coin flip exists to prevent. It costs
+  // nothing: the flip is a pure function of (userId, topicId) and stores nothing.
   const orientationSeededRef = useRef(false);
   useEffect(() => {
     if (!isLoggedIn || !userId) return;
@@ -365,6 +445,53 @@ export function CompassProvider({ children }) {
     orientationSeededRef.current = true;
     initRandomInversions(topics);
   }, [isLoggedIn, userId, topics, initRandomInversions]);
+
+  // Read the account's hand flips and lay them over the seeded map. Runs once,
+  // and only once topics are loaded, because a stored row names a topic id and
+  // the client's orientation map is keyed by short_title.
+  //
+  // 🔴 A FAILED READ LEAVES THE SEEDED MAP EXACTLY AS IT IS. No retry, no empty
+  // map written over anything: with the server unreachable the compass draws
+  // from the seed, which is precisely how it drew before this feature existed.
+  // The alternative — treating "could not read" as "no flips" and clearing — is
+  // how a network blip would silently un-flip every spoke the user had set.
+  const orientationHydratedRef = useRef(false);
+  useEffect(() => {
+    if (!isLoggedIn || !userId) return;
+    if (topics.length === 0) return;
+    if (orientationHydratedRef.current) return;
+    orientationHydratedRef.current = true;
+
+    apiFetch('/compass/orientation').then(async (res) => {
+      if (!res || !res.ok) return;
+      const rows = await res.json();
+      if (!Array.isArray(rows) || rows.length === 0) return;
+
+      // Ids the client cannot name are dropped, not guessed at: a retired topic,
+      // or a season this build does not ask. The row stays on the server (a flip
+      // is a setting, so a topic that comes back comes back as its owner set it)
+      // and simply has nothing to apply to here.
+      const shortTitleById = new Map(topics.map((t) => [t.id, t.short_title]));
+      const stored = {};
+      for (const row of rows) {
+        const shortTitle = shortTitleById.get(row && row.topic_id);
+        if (!shortTitle) continue;
+        stored[shortTitle] = !!row.inverted;
+      }
+      if (Object.keys(stored).length === 0) return;
+      // Anything flipped in this session already went to the server and is the
+      // newer fact, so it wins over the row this read started before it.
+      const overrides = { ...stored, ...orientationOverridesRef.current };
+
+      const seed = inversionSeed({ isLoggedIn: true, userId, guestId: getOrCreateGuestId() });
+      orientationOverridesRef.current = overrides;
+      setOrientationOverrides(overrides);
+      // Re-seed with the overrides rather than patching the current map: the
+      // result is identical to what the seeding effect above produced plus the
+      // flips, whichever of the two settled first.
+      setInvertedSpokesRaw((prev) => seedInversions(seed, topics, prev, overrides));
+    }).catch(() => {});
+  }, [isLoggedIn, userId, topics]);
 
   // API answer hydration: fetch /compass/answers from the server once we know
   // both the user is logged in AND topics have loaded (needed to map topic_id
@@ -442,6 +569,10 @@ export function CompassProvider({ children }) {
         setAnswers({});
         setWriteIns({});
         setInvertedSpokesRaw({});
+        // Same reason as clearCompassEverywhere: a surviving override would put
+        // a cleared flip straight back on the next re-seed.
+        setOrientationOverrides({});
+        orientationOverridesRef.current = {};
         setSelected([]);
         return;
       }
@@ -576,6 +707,66 @@ export function CompassProvider({ children }) {
   topicsRef.current = topics;
   const clearedAtRef = useRef(clearedAt);
   clearedAtRef.current = clearedAt;
+
+  // ------------------------------------------------------- hand flips
+  //
+  // The one door every deliberate flip goes through. Three things have to move
+  // together or the flip half-takes: the drawn map, the override that makes it
+  // survive the next re-seed, and the account's copy. Call sites that reach for
+  // setInvertedSpokes directly get the first only — which is the bug this is.
+  //
+  // `partialMap` is `{ [short_title]: boolean }` and names ONLY the spokes it
+  // means to change. Never the whole orientation map: a write that named every
+  // topic would revert a flip another tab made a moment ago on some other spoke.
+  //
+  // Batched because Stance Max/Min set sixty spokes at once, and sixty requests
+  // would be sixty chances to half-apply.
+  const setSpokeOrientations = useCallback((partialMap) => {
+    const entries = Object.entries(partialMap || {}).map(([k, v]) => [k, !!v]);
+    if (entries.length === 0) return;
+
+    setInvertedSpokesRaw((prev) => {
+      const next = { ...prev };
+      for (const [shortTitle, inverted] of entries) {
+        // "Not flipped" is the ABSENCE of the key — a stored `false` would
+        // survive a re-seed as a key that looks like an answer and is not.
+        if (inverted) next[shortTitle] = true;
+        else delete next[shortTitle];
+      }
+      return sameObject(prev, next) ? prev : next;
+    });
+
+    // The override map, unlike the drawn map, keeps `false`: it records what the
+    // person said, and "leave this one upright" is a real thing to say about a
+    // spoke the seed flips. Written to the ref first because initRandomInversions
+    // may run before this render commits.
+    const nextOverrides = { ...orientationOverridesRef.current };
+    for (const [shortTitle, inverted] of entries) nextOverrides[shortTitle] = inverted;
+    orientationOverridesRef.current = nextOverrides;
+    setOrientationOverrides(nextOverrides);
+
+    // A guest has no account to store this against, so nothing is sent at all —
+    // the flip lives in state and localStorage, and signup carries it up (see
+    // compassPromoteWriter).
+    if (!isLoggedInRef.current || !userIdRef.current) return;
+
+    const idByShortTitle = new Map(topicsRef.current.map((t) => [t.short_title, t.id]));
+    const items = [];
+    for (const [shortTitle, inverted] of entries) {
+      const topicId = idByShortTitle.get(shortTitle);
+      // A spoke the loaded topic list cannot name has no id to store against.
+      // It still flipped on screen; there is simply nothing to say to the server.
+      if (topicId) items.push({ topicId, inverted });
+    }
+    if (items.length > 0) orientationWriterRef.current.write(items);
+  }, []);
+
+  /** Flip one spoke by hand, and keep it flipped. */
+  const toggleSpokeOrientation = useCallback((shortTitle) => {
+    if (!shortTitle) return;
+    const current = !!invertedSpokesRef.current[shortTitle];
+    setSpokeOrientations({ [shortTitle]: !current });
+  }, [setSpokeOrientations]);
 
   // Track whether we've loaded server-side selectedTopics
   const serverLoaded = useRef(false);
@@ -916,6 +1107,12 @@ export function CompassProvider({ children }) {
         setCompareAnswers,
         invertedSpokes,
         setInvertedSpokes,
+        // Every DELIBERATE flip goes through these two, never setInvertedSpokes:
+        // only these make the flip outlive the next re-seed and reach the
+        // account. setInvertedSpokes is for the local-only cases — pruning the
+        // orientation of topics that left the compass.
+        toggleSpokeOrientation,
+        setSpokeOrientations,
         initRandomInversions,
         clearCompassEverywhere,
         showPrevAnswers,
