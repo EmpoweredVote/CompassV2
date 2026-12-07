@@ -6,6 +6,7 @@ import { useTheme } from "../ThemeProvider";
 import ReturnBanner from "./ReturnBanner";
 import { apiFetch, signOut } from "../lib/auth";
 import { isWriteIn } from "../lib/writeIn";
+import { preserveOrientation } from "../lib/preserveOrientation";
 
 function Layout({ children }) {
   const navigate = useNavigate();
@@ -226,6 +227,15 @@ function Layout({ children }) {
       if (isWriteIn(value) && wi[shortTitle]) body.write_in_text = wi[shortTitle];
       return apiFetch('/compass/answers', { method: 'POST', body: JSON.stringify(body) }).catch(() => {});
     });
+    // The snapshot's `invertedSpokes` is the same seed-plus-flips shape a guest's
+    // map is: it records the picture, not the hand, and it was seeded under
+    // whatever seed was in force when Save ran. Writing the rows that make the
+    // account's own seed redraw that picture is what makes the restore outlast
+    // the next load — without it the spokes come back the way the seed wants
+    // them and the restore looks like it half-worked.
+    syncPromises.push(
+      preserveOrientation({ userId, topics, answers: ans, invertedSpokes: inv })
+    );
     syncPromises.push(
       apiFetch('/compass/selected-topics', {
         method: 'PUT',
