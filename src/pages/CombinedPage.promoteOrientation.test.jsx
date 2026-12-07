@@ -11,11 +11,22 @@
 // flips, indistinguishable, and because seedInversions deletes rather than
 // storing `false` it holds ONLY the `true` entries. Nothing in it says which
 // `true`s were the coin flip and which were the hand. So promotion preserves
-// the PICTURE: it compares what is on screen against what the new account's
-// seed would draw, and stores a row wherever the two differ. The third test is
-// the one that catches someone mistaking that diff for "the user's hand flips"
-// — a guest who never flipped anything still needs rows, because the seeds
-// differ.
+// the PICTURE: it states the orientation of every answered topic outright, so
+// that the account is drawn exactly as the guest was looking at it. The third
+// test is the one that catches someone mistaking those rows for "the user's
+// hand flips" — a guest who never flipped anything still needs them, because
+// the seeds differ.
+//
+// 🔴 IT STATES EVERY ANSWERED TOPIC, NOT THE ONES THAT DIFFER FROM THE SEED.
+// Promotion used to write the diff, on the reasoning that a brand-new account
+// holds no rows to contradict. Nothing establishes that: the promotion gate is
+// "the API has no answers AND ev-context has a guest compass", and the
+// orientation table is season-less while answers are scoped to the open season,
+// so an account carrying rows from an earlier season but no answers in this one
+// satisfies it. A diff would then skip every topic where the snapshot happens to
+// agree with the seed — which, by the parity property below, is HALF of all
+// such promotions — and leave the old row to revert that spoke on the next
+// load. That is the restore bug, on the other caller.
 //
 // CombinedPage hands its promotion writer to useEvContextPromotion; the writer
 // itself lives in lib/compassPromote.js so this file does not have to mount a
@@ -90,11 +101,14 @@ function runPromotion({ invertedSpokes, payloadTopics = topics, payloadAnswers =
   return writer({ answers: payloadAnswers, invertedSpokes, writeIns });
 }
 
-/** The rows that make `topicsArray` redraw under `seed` exactly as `onScreen` has them. */
-const expectedRows = (seed, topicsArray, onScreen) =>
-  topicsArray
-    .filter((t) => !!onScreen[t.short_title] !== shouldFlip(seed, t.id))
-    .map((t) => ({ topic_id: t.id, inverted: !!onScreen[t.short_title] }));
+/**
+ * The rows that make `topicsArray` redraw exactly as `onScreen` has them: the
+ * orientation of every answered topic, stated outright, explicit `false`
+ * included. Independent of the seed on purpose — that is the whole point of
+ * stating rather than diffing.
+ */
+const expectedRows = (topicsArray, onScreen) =>
+  topicsArray.map((t) => ({ topic_id: t.id, inverted: !!onScreen[t.short_title] }));
 
 let warnSpy;
 
@@ -109,17 +123,19 @@ afterEach(() => {
 });
 
 describe("promotion preserves the compass on screen", () => {
-  it("writes a row for exactly the answered topics the new seed would draw differently", async () => {
+  it("states the orientation of every answered topic, explicit `false` included", async () => {
     // A guest map that is seed PLUS two hand flips, one in each direction.
     const onScreen = seedInversions(GUEST_ID, topics, {}, { "topic-1": true, "topic-2": false });
 
     await runPromotion({ invertedSpokes: onScreen });
 
     const rows = putItems();
-    const expected = expectedRows(NEW_USER_ID, answeredTopics, onScreen);
-    expect(expected.length).toBeGreaterThan(0);
-    expect(rows).toHaveLength(expected.length);
+    const expected = expectedRows(answeredTopics, onScreen);
+    expect(rows).toHaveLength(answeredTopics.length);
     expect(rows).toEqual(expect.arrayContaining(expected));
+    // Rows that merely restate the seed are sent too, as explicit booleans,
+    // because that is what overwrites a row the account may already hold.
+    expect(rows.some((r) => r.inverted === false)).toBe(true);
 
     // Nothing is stored for a topic with no answer: it draws nothing yet, and
     // the account's own seed is already an even mix.
@@ -158,23 +174,26 @@ describe("promotion preserves the compass on screen", () => {
     await runPromotion({ invertedSpokes: onScreen });
 
     const rows = putItems();
-    const expected = expectedRows(NEW_USER_ID, answeredTopics, onScreen);
-    expect(expected.length).toBeGreaterThan(0);
-    expect(rows).toHaveLength(expected.length);
+    const expected = expectedRows(answeredTopics, onScreen);
+    expect(rows).toHaveLength(answeredTopics.length);
     expect(rows).toEqual(expect.arrayContaining(expected));
   });
 
-  it("writes nothing when the two seeds already draw the same compass", async () => {
-    // The other half of the all-or-nothing property above: this guest id and
-    // this user id have equal parity, so the account's own seed already draws
-    // the picture the guest is looking at. Storing rows anyway would be sixty
-    // pointless writes on a real compass, and a row that merely restates the
-    // seed is a row that outlives a seed change it was never meant to survive.
+  it("writes rows even when the account's own seed already draws the picture", async () => {
+    // 🔴 THE OTHER HALF OF THE ALL-OR-NOTHING PROPERTY, AND IT IS WHY THE DIFF
+    // WAS WRONG HERE. This guest id and this user id have equal parity, so the
+    // account's seed already draws what the guest is looking at and the diff is
+    // EMPTY. An account that holds orientation rows from an earlier season but
+    // no answers in the open one still passes the promotion gate, and a diff
+    // would send nothing — leaving those rows to revert the spokes on the next
+    // load. Stating every answered topic is what overwrites them.
     const onScreen = seedInversions(AGREEING_GUEST_ID, topics, {}, {});
 
     await runPromotion({ invertedSpokes: onScreen });
 
-    expect(orientationPuts()).toHaveLength(0);
+    const rows = putItems();
+    expect(rows).toHaveLength(answeredTopics.length);
+    expect(rows).toEqual(expect.arrayContaining(expectedRows(answeredTopics, onScreen)));
     expect(answerPosts()).toHaveLength(answeredTitles.length);
   });
 
@@ -204,13 +223,18 @@ describe("promotion preserves the compass on screen", () => {
     }
   });
 
-  it("leaves the context alone when the seeds already agree and nothing was written", async () => {
+  it("records the rows as overrides even when the seeds already agree", async () => {
+    // The overrides must say the same thing the server now holds, whichever
+    // parity the two seeds landed on. Otherwise the next initRandomInversions
+    // re-seeds a spoke the server has an opinion about.
     const onScreen = seedInversions(AGREEING_GUEST_ID, topics, {}, {});
 
     await runPromotion({ invertedSpokes: onScreen });
 
-    expect(orientationPuts()).toHaveLength(0);
-    expect(setSpokeOrientations).not.toHaveBeenCalled();
+    const titleById = new Map(topics.map((t) => [t.id, t.short_title]));
+    const written = Object.fromEntries(putItems().map((r) => [titleById.get(r.topic_id), r.inverted]));
+    expect(setSpokeOrientations).toHaveBeenCalledTimes(1);
+    expect(setSpokeOrientations.mock.calls[0][0]).toEqual(written);
   });
 
   it("chunks at 100 rows per request", async () => {

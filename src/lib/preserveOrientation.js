@@ -35,25 +35,36 @@
 // tension with seeding from the full topic list: seeding must cover everything
 // the app can draw; a stored row only has to cover what is drawn.)
 //
-// 🔴 THE TWO CALLERS ASK FOR DIFFERENT ROWS, AND THAT ASYMMETRY IS DELIBERATE.
-// This function's contract is "make the server hold exactly these rows"; which
-// rows that is belongs to the caller, because their preconditions differ.
+// 🔴 BOTH CALLERS PASS `rows: 'every'`, AND IT IS THE ONLY SAFE MODE.
+// Promotion used to pass `'differing'` on the reasoning that a brand-new
+// account holds no rows to contradict, so the smaller write was sufficient.
+// NOTHING ESTABLISHES THAT PRECONDITION. There is no per-topic DELETE route, so
+// a diff is only safe against a server that holds nothing for these topics:
 //
-//   `rows: 'differing'` (signup promotion) — a brand-new account holds no rows
-//   at all, so the rows that differ from the seed are both sufficient and the
-//   smaller write.
+//   Admin Restore — the account plainly may hold rows from earlier hand flips.
 //
-//   `rows: 'every'` (admin Restore) — an existing account may already hold rows
-//   from earlier hand flips, and there is no per-topic DELETE route. A diff
-//   would skip every topic where the snapshot happens to agree with the seed,
-//   leaving the old row to revert that spoke on the next load — and by the
-//   parity property above, "agrees everywhere" is not a corner case, it is half
-//   of all restores. So Restore states the snapshot's value for every answered
-//   topic, explicit `false` included. The spec already endorses a stored
-//   `false` (flipping a spoke back the way the seed had it keeps the row; there
-//   is no delete-on-match case), and this stays clear of the anti-goal, which
-//   is a UNIFORM mass write: these values come from one account's own snapshot
-//   and are an even mix.
+//   Signup promotion — useEvContextPromotion gates on "the API has no answers
+//   AND ev-context has a populated guest compass". Neither means the account
+//   was created a second ago, and orientation is season-less while answers are
+//   scoped to the open season: an account with rows from an earlier season and
+//   no answers in this one, on a browser where someone has since built a guest
+//   compass, passes the gate.
+//
+// In both cases a diff skips every topic where the picture happens to agree
+// with the seed, leaving the old row to revert that spoke on the next load —
+// and by the parity property above, "agrees everywhere" is not a corner case,
+// it is HALF of them. So both callers state the picture's value for every
+// answered topic, explicit `false` included, which is what the upsert needs to
+// overwrite a stale row. The spec already endorses a stored `false` (flipping a
+// spoke back the way the seed had it keeps the row; there is no delete-on-match
+// case), and this stays clear of the anti-goal, which is a UNIFORM mass write:
+// these values come from one account's own picture and are an even mix. The
+// cost is at most one extra 100-item chunk, once, per signup or restore.
+//
+// `rows: 'differing'` survives as a mode with no caller. It is a candidate for
+// removal along with the parameter itself; do not reach for it without first
+// establishing, for your caller, that the server holds nothing it could leave
+// standing.
 
 import { apiFetch } from './auth';
 import { orientationDiff } from './spokeOrientation';
@@ -88,9 +99,10 @@ export function answeredTopicsIn(topics, answers) {
  * restore must not stop, because an orientation PUT did. A failed write is
  * silent to the user by design (see the spec) and `console.warn`s instead.
  *
- * `rows` picks which rows that is — see the header for why the two callers
- * answer it differently. 'differing' stores only what the seed would get wrong;
- * 'every' states the orientation of every answered topic outright.
+ * `rows` picks which rows that is. Both callers pass 'every', which states the
+ * orientation of every answered topic outright; 'differing' stores only what
+ * the seed would get wrong, and has no caller left — see the header for why it
+ * is not safe to reach for.
  *
  * @param {{ userId: string|null, topics: {id: string, short_title: string}[],
  *           answers: Record<string, number>,

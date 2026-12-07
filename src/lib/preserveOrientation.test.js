@@ -89,6 +89,10 @@ describe("preserveOrientation", () => {
   });
 
   it("stores only the differing topics by default", async () => {
+    // The default mode, with no caller left: both promotion and Restore pass
+    // 'every' now. Pinned so the mode cannot rot unnoticed while it exists —
+    // see the header for why nothing should pass it without proving the server
+    // holds nothing it could leave standing.
     // A map saved under one seed, with one spoke flipped by hand on top.
     const snapshot = seedInversions(SNAPSHOT_SEED, topics, {}, { "topic-4": true });
     const answers = Object.fromEntries(topics.slice(0, 6).map((t) => [t.short_title, 3]));
