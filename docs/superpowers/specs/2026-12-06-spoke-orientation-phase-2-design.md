@@ -180,7 +180,9 @@ inform.compass_spoke_orientation
   Stance Max/Min writes that whole list — a 50 cap would 422 and, with a silent write path, drop
   all sixty flips without a trace. Upserts on `(owner_id, topic_id)`. Writes nothing for topics
   not named. Signed out: `200 null`.
-- `DELETE /compass/orientation/me` → removes the caller's rows; called by Reset Compass.
+- No delete route. The clear happens inside the backend's existing reset path (the handler that
+  serves `DELETE /compass/answers/me`, including its admin `?full=true` branch), so every reset
+  clears orientation without a second call from the client.
 - Topic existence validated against `inform.compass_topics_promoted`, the same set
   `upsert_compass_answer` validates against, so orientation cannot be stored for a topic the open
   season does not ask. An unknown topic id is skipped rather than failing the whole request — a
