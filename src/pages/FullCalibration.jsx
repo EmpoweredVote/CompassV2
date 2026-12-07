@@ -65,7 +65,7 @@ export default function FullCalibration() {
     // place. Both halves are one missing destructure and one shared component.
     writeIns, setWriteIns,
     lenses, userLenses,
-    invertedSpokes, setInvertedSpokes, initRandomInversions,
+    invertedSpokes, toggleSpokeOrientation, initRandomInversions,
   } = useCompass();
   const { isDark, toggle: toggleDark } = useTheme();
   const th = isDark ? DARK : LIGHT;
@@ -588,11 +588,8 @@ export default function FullCalibration() {
 
   const handleFlip = useCallback(() => {
     if (!activeTopic) return;
-    setInvertedSpokes(prev => ({
-      ...prev,
-      [activeTopic.short_title]: !prev[activeTopic.short_title],
-    }));
-  }, [activeTopic, setInvertedSpokes]);
+    toggleSpokeOrientation(activeTopic.short_title);
+  }, [activeTopic, toggleSpokeOrientation]);
 
   // ── Loading ──────────────────────────────────────────────────────────────
   if (!topicsLoaded) {

@@ -6,6 +6,7 @@ import { track } from "@empoweredvote/analytics";
 import { useCompass } from "../components/CompassContext";
 import { apiFetch, API_BASE } from "../lib/auth";
 import { orderLensTopics } from "../lib/lensOrder";
+import { makeCompassPromoteWriter } from "../lib/compassPromote";
 import { useEvContextPromotion } from "@empoweredvote/ev-ui";
 import RadarChart from "../components/RadarChart";
 import CalibrationOverlay from "../components/CalibrationOverlay";
@@ -325,6 +326,8 @@ function CombinedPage() {
     setCompareAnswers,
     invertedSpokes,
     setInvertedSpokes,
+    toggleSpokeOrientation,
+    setSpokeOrientations,
     isLoggedIn,
     userId,
     topicsLoaded,
@@ -339,49 +342,17 @@ function CombinedPage() {
   const JUDICIAL_LENS = lensByKey('judicial', JUDICIAL_LENS_DEFAULT);
   const FEDERAL_LENS = lensByKey('federal', FEDERAL_LENS_DEFAULT);
 
-  // 260426-mw6 — promotion banner for users who calibrated as a guest before
-  // signing up. Fires only when API has zero answers AND ev-context has a
-  // populated guest compass slice. Posts each guest answer to /compass/answers
-  // (no batch endpoint exists). After save, refreshes local state from the API.
-  const compassPromoteWriter = async (compassPayload) => {
-    const ans = (compassPayload && (compassPayload.answers || compassPayload.a)) || {};
-    const inv = (compassPayload && (compassPayload.invertedSpokes || compassPayload.i)) || {};
-    const writeIns = (compassPayload && (compassPayload.writeIns || compassPayload.w)) || {};
-    // Map short_title back to topic_id for the API.
-    const titleToId = new Map(topics.map((t) => [t.short_title, t.id]));
-    for (const [shortTitle, value] of Object.entries(ans)) {
-      const topic_id = titleToId.get(shortTitle);
-      if (!topic_id) continue;
-      const numeric = typeof value === 'number' ? value : Number(value);
-      if (!Number.isFinite(numeric) || numeric <= 0) continue;
-      const body = {
-        topic_id,
-        value: numeric,
-        inverted: !!inv[shortTitle],
-      };
-      if (typeof writeIns[shortTitle] === 'string' && writeIns[shortTitle].length > 0) {
-        body.write_in_text = writeIns[shortTitle];
-      }
-      const res = await apiFetch('/compass/answers', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (!res || !res.ok) {
-        throw new Error(`Failed to save answer for ${shortTitle} (${res?.status ?? 'no response'})`);
-      }
-    }
-    // Mirror into local context so the chart/library reflect the new answers
-    // without a reload. This is layered on top of the hook's authed-slice
-    // mirror — both are idempotent.
-    setAnswers((prev) => ({ ...prev, ...ans }));
-    if (Object.keys(inv).length > 0) {
-      setInvertedSpokes((prev) => ({ ...prev, ...inv }));
-    }
-    if (Object.keys(writeIns).length > 0) {
-      setWriteIns((prev) => ({ ...prev, ...writeIns }));
-    }
-  };
+  // Guest-to-account compass promotion: posts the guest's answers and stores
+  // the orientation that keeps the compass looking the way it looked a second
+  // ago. The whole of it is in lib/compassPromote.js.
+  const compassPromoteWriter = makeCompassPromoteWriter({
+    topics,
+    userId,
+    setAnswers,
+    setInvertedSpokes,
+    setWriteIns,
+    setSpokeOrientations,
+  });
   const {
     shouldPrompt: promoteCompassShouldPrompt,
     payload: promoteCompassPayload,
@@ -658,40 +629,32 @@ function CombinedPage() {
   const displayedTopicIds = comparePol && compareDisplayTopics ? compareDisplayTopics : selectedTopics;
 
   const handleStanceMax = () => {
-    setInvertedSpokes((prev) => {
-      const next = { ...prev };
-      for (const id of displayedTopicIds) {
-        const topic = topics.find((t) => t.id === id);
-        if (!topic) continue;
-        const val = answers[topic.short_title];
-        if (val == null || val <= 0) continue;
-        const isInverted = !!next[topic.short_title];
-        const displayVal = isInverted ? 6 - val : val;
-        if (displayVal < 3) {
-          if (val < 3) next[topic.short_title] = true;
-          else delete next[topic.short_title];
-        }
-      }
-      return next;
-    });
+    // One batched write naming only the spokes this changes (never the whole map).
+    const changes = {};
+    for (const id of displayedTopicIds) {
+      const topic = topics.find((t) => t.id === id);
+      if (!topic) continue;
+      const val = answers[topic.short_title];
+      if (val == null || val <= 0) continue;
+      const isInverted = !!invertedSpokes[topic.short_title];
+      const displayVal = isInverted ? 6 - val : val;
+      if (displayVal < 3) changes[topic.short_title] = val < 3;
+    }
+    if (Object.keys(changes).length > 0) setSpokeOrientations(changes);
   };
   const handleStanceMin = () => {
-    setInvertedSpokes((prev) => {
-      const next = { ...prev };
-      for (const id of displayedTopicIds) {
-        const topic = topics.find((t) => t.id === id);
-        if (!topic) continue;
-        const val = answers[topic.short_title];
-        if (val == null || val <= 0) continue;
-        const isInverted = !!next[topic.short_title];
-        const displayVal = isInverted ? 6 - val : val;
-        if (displayVal > 3) {
-          if (val > 3) next[topic.short_title] = true;
-          else delete next[topic.short_title];
-        }
-      }
-      return next;
-    });
+    // One batched write naming only the spokes this changes (never the whole map).
+    const changes = {};
+    for (const id of displayedTopicIds) {
+      const topic = topics.find((t) => t.id === id);
+      if (!topic) continue;
+      const val = answers[topic.short_title];
+      if (val == null || val <= 0) continue;
+      const isInverted = !!invertedSpokes[topic.short_title];
+      const displayVal = isInverted ? 6 - val : val;
+      if (displayVal > 3) changes[topic.short_title] = val > 3;
+    }
+    if (Object.keys(changes).length > 0) setSpokeOrientations(changes);
   };
 
   // -------- Local UI State --------
@@ -2085,12 +2048,7 @@ function CombinedPage() {
                       darkMode={isDark}
                       replacedSpokes={compareReplacedSpokes}
                       boldOriginalSpokes={!!comparePol}
-                      onToggleInversion={(topic) => {
-                        setInvertedSpokes((prev) => ({
-                          ...prev,
-                          [topic]: !prev[topic],
-                        }));
-                      }}
+                      onToggleInversion={(topic) => toggleSpokeOrientation(topic)}
                       onReplaceTopic={handleSpokeClick}
                     />
                   )
@@ -2164,12 +2122,7 @@ function CombinedPage() {
                     darkMode={isDark}
                     replacedSpokes={compareReplacedSpokes}
                     boldOriginalSpokes={!!comparePol}
-                    onToggleInversion={(topic) => {
-                      setInvertedSpokes((prev) => ({
-                        ...prev,
-                        [topic]: !prev[topic],
-                      }));
-                    }}
+                    onToggleInversion={(topic) => toggleSpokeOrientation(topic)}
                     onReplaceTopic={handleSpokeClick}
                   />
                 )

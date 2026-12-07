@@ -37,14 +37,22 @@ export function shouldFlip(seed, topicId) {
 }
 
 /**
- * The orientation map for `topicsArray` under `seed`, laid over `prev`.
+ * The orientation map for `topicsArray` under `seed`, laid over `prev`, with
+ * `overrides` laid over that.
  *
  * Topics that should NOT be flipped are deleted rather than left alone, so an
  * orientation carried over from an earlier seed cannot survive as a stale
  * `true`. Topics outside `topicsArray` are untouched — a lens shows eight
  * spokes and must not wipe the orientation of the other thirty-odd.
+ *
+ * `overrides` is `{ [short_title]: boolean }`: spokes the person flipped by
+ * hand, which beat the seed. "Not flipped" is the ABSENCE of the key, never a
+ * stored `false`, so an override of `false` deletes. Overrides are applied
+ * AFTER the seeding loop, because that loop deletes non-flipped topics —
+ * merging them into `prev` would be undone by it. Like the seed, they only
+ * reach topics in `topicsArray`.
  */
-export function seedInversions(seed, topicsArray, prev) {
+export function seedInversions(seed, topicsArray, prev, overrides) {
   const next = { ...(prev || {}) };
   for (const topic of topicsArray || []) {
     if (shouldFlip(seed, topic.id)) {
@@ -52,6 +60,29 @@ export function seedInversions(seed, topicsArray, prev) {
     } else {
       delete next[topic.short_title];
     }
+    if (overrides && Object.prototype.hasOwnProperty.call(overrides, topic.short_title)) {
+      if (overrides[topic.short_title]) {
+        next[topic.short_title] = true;
+      } else {
+        delete next[topic.short_title];
+      }
+    }
   }
   return next;
+}
+
+/**
+ * The topics in `topicsArray` whose orientation in `currentMap` differs from
+ * what `seed` would give them, as `{ topicId, inverted }` — the id, because
+ * that is what the write path consumes. A missing key reads as not flipped.
+ */
+export function orientationDiff(seed, topicsArray, currentMap) {
+  const diff = [];
+  for (const topic of topicsArray || []) {
+    const inverted = !!(currentMap && currentMap[topic.short_title]);
+    if (inverted !== shouldFlip(seed, topic.id)) {
+      diff.push({ topicId: topic.id, inverted });
+    }
+  }
+  return diff;
 }
