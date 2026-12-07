@@ -102,6 +102,32 @@ describe("makeOrientationWriter", () => {
     expect([...calls[0].items, ...calls[1].items]).toEqual(items);
   });
 
+  it("drops what it was holding when the compass changes owner", async () => {
+    // The writer is the one piece of the orientation path with no idea whose
+    // compass it is writing. A flip held behind an in-flight request belongs to
+    // the account that made it; if sign-out does not drop it, it goes out after
+    // the session has ended — the same class as a read landing after sign-out.
+    const { put, calls } = controlledPut();
+    const writer = makeOrientationWriter(put);
+    writer.write([{ topicId: "t1", inverted: true }]);
+    writer.write([{ topicId: "t1", inverted: false }]); // held behind the first
+    expect(put).toHaveBeenCalledTimes(1);
+
+    writer.reset(); // sign-out, account switch, or a cleared compass
+
+    calls[0].resolve();
+    await flush();
+    expect(put).toHaveBeenCalledTimes(1);
+
+    // And the topic is free again, so the next owner's first flip goes straight
+    // out rather than queueing behind a request nobody is waiting for.
+    writer.write([{ topicId: "t1", inverted: true }]);
+    expect(put).toHaveBeenCalledTimes(2);
+    expect(calls[1].items).toEqual([{ topicId: "t1", inverted: true }]);
+    calls[1].resolve();
+    await flush();
+  });
+
   it("swallows a rejected put, warns, and frees the topic for later writes", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { put, calls } = controlledPut();

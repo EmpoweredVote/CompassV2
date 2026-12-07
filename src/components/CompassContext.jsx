@@ -448,28 +448,36 @@ export function CompassProvider({ children }) {
 
   // 🔴 THE OVERRIDES BELONG TO ONE COMPASS AND MUST LEAVE WITH IT.
   //
-  // Signing out does not reload the page: Layout's logout clears `invertedSpokes`
-  // in state AND in localStorage precisely so the write effect cannot republish
-  // the previous user's orientation into the guest ev-context slice. The override
-  // map would walk straight through that — it is not on the context value, so
-  // Layout cannot clear it, and the next initRandomInversions (opening
-  // Calibration or the Quiz as a guest) would lay the signed-out account's hand
-  // flips over the guest seed, persist them and publish them. That is the phase-1
-  // leak reappearing through a new door.
+  // Signing out does not reload the page. THERE ARE TWO LOGOUT PATHS AND THEY DO
+  // NOT DO THE SAME THING: Layout's own logout clears `invertedSpokes` in state
+  // AND in localStorage, so the write effect cannot republish the previous
+  // user's orientation into the guest ev-context slice; the cross-app logout
+  // poll at the bottom of this file only sets `isLoggedIn` false and leaves the
+  // drawn map standing. So do not read "the map is already empty" into anything
+  // below — this effect has to hold on the path where it is not.
   //
-  // Keyed on the compass's OWNER, not on `userId` alone, because logout does not
-  // null `userId` — it only sets `isLoggedIn` false (Layout.jsx), and the
-  // cross-app logout poll does the same. One effect covers sign-out, sign-in and
-  // an account switch within one page session, and Layout stays untouched.
+  // The override map would walk through both regardless: it is not on the
+  // context value, so Layout cannot clear it, and the next initRandomInversions
+  // (opening Calibration or the Quiz as a guest) would lay the signed-out
+  // account's hand flips over the guest seed, persist them and publish them.
+  // That is the phase-1 leak reappearing through a new door.
+  //
+  // Keyed on the compass's OWNER, not on `userId` alone, because neither logout
+  // path nulls `userId` — both only set `isLoggedIn` false. One effect covers
+  // sign-out, sign-in and an account switch within one page session, and Layout
+  // stays untouched.
   //
   // It resets the hydration guard too: without that, a second account signing in
-  // on the same page would never read its own stored rows.
+  // on the same page would never read its own stored rows. And it tells the
+  // writer to forget what it is holding, so a flip queued behind an in-flight
+  // request does not go out after the account that made it has gone.
   const orientationOwner = isLoggedIn && userId ? String(userId) : null;
   const orientationHydratedRef = useRef(false);
   useEffect(() => {
     orientationHydratedRef.current = false;
     orientationOverridesRef.current = {};
     setOrientationOverrides({});
+    orientationWriterRef.current.reset();
   }, [orientationOwner]);
 
   // Read the account's hand flips and lay them over the seeded map. Runs once,
@@ -481,15 +489,31 @@ export function CompassProvider({ children }) {
   // from the seed, which is precisely how it drew before this feature existed.
   // The alternative — treating "could not read" as "no flips" and clearing — is
   // how a network blip would silently un-flip every spoke the user had set.
+  //
+  // 🔴 AND A READ THAT IS STILL IN THE AIR AT SIGN-OUT IS ABANDONED. `userId`
+  // and the seed below are captured from the render that started the request.
+  // Sign out while it is on the wire — a few hundred ms after load, or any time
+  // on a slow link — and the owner reset above fires first, then this `.then`
+  // would write the signed-out account's overrides AND a map re-seeded from its
+  // user id into what is now a guest session. The persist effect puts that in
+  // localStorage and the ev-context effect republishes it into the guest slice:
+  // the phase-1 leak, through a door the owner reset cannot see. So the effect
+  // keyed on `orientationOwner` cancels its own read, and `cancelled` is
+  // re-checked after the `await` as well as before it.
   useEffect(() => {
     if (!isLoggedIn || !userId) return;
     if (topics.length === 0) return;
     if (orientationHydratedRef.current) return;
     orientationHydratedRef.current = true;
 
+    let cancelled = false;
     apiFetch('/compass/orientation').then(async (res) => {
+      if (cancelled) return;
       if (!res || !res.ok) return;
       const rows = await res.json();
+      // Parsing the body is another turn of the loop: the owner can change
+      // between the response landing and the JSON being read.
+      if (cancelled) return;
       if (!Array.isArray(rows) || rows.length === 0) return;
 
       // Ids the client cannot name are dropped, not guessed at: a retired topic,
@@ -522,7 +546,13 @@ export function CompassProvider({ children }) {
       // a compass quietly drawn from the seed.
       console.warn('Could not load spoke orientation', err);
     });
-  }, [isLoggedIn, userId, topics]);
+
+    return () => { cancelled = true; };
+    // `orientationOwner` is what this read belongs to. It is derived from
+    // isLoggedIn and userId, which are listed too, so it adds no re-runs — it
+    // is named so that a later trim of this list cannot quietly take the
+    // sign-out cancellation away with it.
+  }, [isLoggedIn, userId, topics, orientationOwner]);
 
   // API answer hydration: fetch /compass/answers from the server once we know
   // both the user is logged in AND topics have loaded (needed to map topic_id

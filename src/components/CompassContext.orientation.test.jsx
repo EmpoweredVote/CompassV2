@@ -52,6 +52,9 @@ const server = vi.hoisted(() => ({
   token: "test-token",
   orientationRows: [],
   orientationGetFails: false,
+  // When set, the orientation GET does not resolve until this promise does —
+  // the only way to put a read genuinely in the air across a sign-out.
+  holdOrientationGet: null,
   selectedTopicIds: [],
   calls: [],
 }));
@@ -80,7 +83,9 @@ vi.mock("../lib/auth", () => ({
           json: () => Promise.reject(new Error("not json")),
         });
       }
-      return jsonOk(server.orientationRows);
+      const rows = server.orientationRows;
+      if (server.holdOrientationGet) return server.holdOrientationGet.then(() => jsonOk(rows));
+      return jsonOk(rows);
     }
     if (url.includes("/compass/selected-topics")) return jsonOk(server.selectedTopicIds);
     if (url.includes("/compass/answers")) return jsonOk([]);
@@ -132,6 +137,7 @@ beforeEach(() => {
   server.token = "test-token";
   server.orientationRows = [];
   server.orientationGetFails = false;
+  server.holdOrientationGet = null;
   server.selectedTopicIds = [];
   server.calls = [];
   container = document.createElement("div");
@@ -320,6 +326,47 @@ describe("the overrides leave with the compass they belong to", () => {
 
     expect(ctx.invertedSpokes[leakProbe.short_title]).toBeUndefined();
     expect(ctx.invertedSpokes).toEqual(seedInversions(guestSeed, topics, {}));
+  });
+
+  it("discards a read still in the air when the user signs out", async () => {
+    // 🔴 THE SIGN-OUT LEAK, THROUGH THE ONE DOOR THE OWNER RESET DOES NOT WATCH.
+    // The read captures `userId` and the seed from the render that started it.
+    // Sign out a few hundred ms into the load — or any time on a slow link —
+    // and the owner reset clears the overrides first, then the read's `.then`
+    // writes the signed-out account's overrides AND a map re-seeded from its
+    // user id into what is now a guest session. The persist effect puts that in
+    // localStorage and the ev-context effect republishes it into the guest
+    // slice: phase 1's leak, verbatim.
+    localStorage.setItem("guestId", GUEST_ID);
+    let land;
+    server.holdOrientationGet = new Promise((resolve) => { land = resolve; });
+    // Two rows, each doing a job. `seedUpright` contradicts the account's own
+    // seed, so its absence below proves the read has NOT landed yet.
+    // `seedFlipped`, stored `true`, is the leak probe: the guest seed leaves
+    // that spoke upright (the two seeds disagree about every topic — see the
+    // parity note in preserveOrientation.js), so a `true` there afterwards can
+    // only have come from the signed-out account's overrides.
+    server.orientationRows = [
+      { topic_id: seedUpright.id, inverted: true },
+      { topic_id: seedFlipped.id, inverted: true },
+    ];
+
+    await mountAndSettle();
+    // Precondition: the read really is still in the air.
+    expect(ctx.invertedSpokes[seedUpright.short_title]).toBeUndefined();
+
+    // What Layout's logout does: isLoggedIn false and the drawn map emptied.
+    await act(async () => { ctx.setIsLoggedIn(false); ctx.setInvertedSpokes({}); });
+    await act(async () => { land(); await new Promise((r) => setTimeout(r, 30)); });
+
+    // Nothing refilled the map Layout emptied.
+    expect(ctx.invertedSpokes).toEqual({});
+
+    // And the overrides left with the account: a guest re-seed is the guest
+    // seed and nothing else.
+    await act(async () => { ctx.initRandomInversions(topics); });
+    expect(ctx.invertedSpokes).toEqual(seedInversions(guestSeed, topics, {}));
+    expect(ctx.invertedSpokes[seedFlipped.short_title]).toBeUndefined();
   });
 
   it("re-reads for a second account and keeps nothing from the first", async () => {

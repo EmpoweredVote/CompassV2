@@ -22,7 +22,8 @@ const CHUNK_SIZE = 100;
 
 /**
  * @param {(items: {topicId: string, inverted: boolean}[]) => Promise<unknown>} put
- * @returns {{ write(items: {topicId: string, inverted: boolean}[]): void }}
+ * @returns {{ write(items: {topicId: string, inverted: boolean}[]): void,
+ *             reset(): void }}
  */
 export function makeOrientationWriter(put) {
   const inFlight = new Set(); // topicIds named by a request that has not settled
@@ -74,6 +75,18 @@ export function makeOrientationWriter(put) {
         else now.push({ topicId, inverted });
       }
       send(now);
+    },
+
+    // Forget everything this writer is holding, because the compass it was
+    // holding it for has gone: sign-out, an account switch, or a clear. A held
+    // write belongs to the account that made it, and letting it go out after
+    // the session ends is the same class of bug as a read landing after
+    // sign-out. A request already on the wire cannot be recalled — this only
+    // stops the follow-up behind it, and frees the topic so the next owner's
+    // first flip does not queue behind a request nobody is waiting for.
+    reset() {
+      inFlight.clear();
+      pending.clear();
     },
   };
 }
