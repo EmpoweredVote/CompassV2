@@ -2009,6 +2009,7 @@ function CombinedPage() {
                     <div className="absolute top-[12%] right-0 flex flex-col gap-1.5 z-10">
                       <button
                         onClick={handleStanceMax}
+                        data-testid="stance-max"
                         title="Stance Max — flip any spoke showing 1–2 to its strong side (4–5)"
                         aria-label="Stance Max"
                         className="w-7 h-7 rounded-full flex items-center justify-center transition-opacity cursor-pointer hover:opacity-90 active:scale-95 bg-white dark:bg-zinc-800 border border-gray-200 dark:border-zinc-600 text-gray-500 dark:text-gray-400"
