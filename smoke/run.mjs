@@ -12,9 +12,9 @@
 import { launch, sweepStaleProfiles, removePendingProfiles } from "./cdp.mjs";
 import { startDevServer } from "./server.mjs";
 import {
-  loadCredentials, login, resetServerAnswers, putServerAnswer,
+  loadCredentials, loginOnce, resetServerAnswers, putServerAnswer,
   getServerAnswers, setServerSelectedTopics,
-  getServerLenses,
+  getServerLenses, getServerOrientation,
 } from "./auth.mjs";
 
 /** Thrown by a scenario that cannot run here; reported as SKIP, not failure. */
@@ -1051,7 +1051,7 @@ const scenarios = [
     async run(b, baseUrl) {
       const creds = loadCredentials();
       if (!creds) throw new Skip("no SMOKE_EMAIL / SMOKE_PASSWORD available");
-      const token = await login(creds);
+      const token = await loginOnce(creds);
 
       // Fetched through the dev server's /api proxy, same as the browser.
       // 31, not 12: the stray is topics[30], and without it the scenario dies on
@@ -1101,7 +1101,7 @@ const scenarios = [
     async run(b, baseUrl) {
       const creds = loadCredentials();
       if (!creds) throw new Skip("no SMOKE_EMAIL / SMOKE_PASSWORD available");
-      const token = await login(creds);
+      const token = await loginOnce(creds);
       await resetServerAnswers(token);
 
       await b.navigate(`${baseUrl}/calibrate`, { settleMs: 4000 });
@@ -1140,7 +1140,7 @@ const scenarios = [
 
       const creds = loadCredentials();
       if (!creds) throw new Skip("no SMOKE_EMAIL / SMOKE_PASSWORD available");
-      const token = await login(creds);
+      const token = await loginOnce(creds);
       await resetServerAnswers(token);
 
       await b.navigate(`${baseUrl}/calibrate`, { settleMs: 4000 });
@@ -1171,6 +1171,175 @@ const scenarios = [
       );
 
       return `write-in persisted server-side at ${saved[0].value} with its text`;
+    },
+  },
+
+  {
+    name: "authed-orientation-round-trip",
+    sharedAccount: true,
+    // The whole chain for a spoke flipped by hand while signed in: a real
+    // gesture in the page -> PUT /compass/orientation -> a row on the account ->
+    // the same spokes drawn that way on the next load.
+    //
+    // Why it needs a browser. Both halves are unit-tested either side of the
+    // wire (orientationWriter's per-topic coalescing here, the route and its
+    // service in EV-Accounts), and both passed throughout the week orientation
+    // was a per-browser accident: one person's compass drawn one way in Compass
+    // and the other way in Essentials, with the stances identical. What no unit
+    // test on either side can see is the join — the client naming topics the
+    // server stores, and the next load reading them back. That join is this.
+    //
+    // The write is fire-and-forget by design: nothing on screen reports a failed
+    // orientation save, because one Stance Max carries up to sixty spokes and
+    // sixty error toasts for one click is worse than silence. So a break here is
+    // invisible to the person until their next device.
+    async run(b, baseUrl) {
+      const creds = loadCredentials();
+      if (!creds) throw new Skip("no SMOKE_EMAIL / SMOKE_PASSWORD available");
+      const token = await loginOnce(creds);
+      const topics = await fetchTopics(baseUrl, 8);
+      const eight = topics.slice(0, 8);
+      const titleById = new Map(eight.map((t) => [t.id, t.short_title]));
+
+      // Clears answers AND orientation: the DELETE route does both on purpose,
+      // so there is no orientation reset to call and none should be written.
+      await resetServerAnswers(token);
+      const before = await getServerOrientation(token);
+      assert(
+        Array.isArray(before) && before.length === 0,
+        `the account still holds ${Array.isArray(before) ? before.length : "?"} orientation ` +
+          `row(s) after a reset, so a stale row could stand in for the one this run means to ` +
+          `write. DELETE /compass/answers/me clears orientation in its own try/catch and lets ` +
+          `the 200 stand if that clear throws — check the API logs for "clearing spoke ` +
+          `orientation failed" before suspecting this scenario.`
+      );
+
+      // 🔴 ALTERNATING values, not uniformly low ones, and this is load-bearing.
+      // Stance Max flips whatever is DISPLAYING 1-2, and the displayed value is
+      // `inverted ? 6 - val : val` over the account's seed. Seed eight low
+      // answers and, on an account whose seed happens to flip them, all eight
+      // display 4-5, Stance Max changes nothing, and the scenario passes having
+      // exercised nothing. Alternating 1 and 5 leaves some spokes displaying
+      // 1-2 whichever way the seed falls.
+      //
+      // One map, written to both the server and the page, so the two cannot
+      // drift: Stance Max reads the page's values and the assertions read the
+      // server's rows.
+      const seededAnswers = Object.fromEntries(
+        eight.map((t, i) => [t.short_title, i % 2 === 0 ? 1 : 5])
+      );
+      for (const t of eight) await putServerAnswer(token, t.id, seededAnswers[t.short_title]);
+      await setServerSelectedTopics(token, eight.map((t) => t.id));
+
+      await b.navigate(`${baseUrl}/results`, { settleMs: 4000 });
+      // Seed the SAME eight locally, and this is not decoration. CombinedPage
+      // opens the calibration overlay from an effect the moment it renders with
+      // fewer than three answered topics, and that overlay stays shown even as
+      // answers change mid-flow — so an empty first paint covers the chart for
+      // the whole load and Stance Max never appears, however well the server
+      // hydrate then works.
+      await b.evaluate(`(() => {
+        localStorage.clear();
+        localStorage.setItem('answers', ${JSON.stringify(JSON.stringify(seededAnswers))});
+        localStorage.setItem('selectedTopics', ${JSON.stringify(JSON.stringify(eight.map((t) => t.id)))});
+        localStorage.setItem('calibration_completed', 'true');
+      })()`);
+      await navigateSignedIn(b, `${baseUrl}/results`, creds, { settleMs: 12000 });
+
+      // Stance Max only renders once there is a compass to flip.
+      await settleUntil(b, `!!document.querySelector('[data-testid="stance-max"]')`, 15000);
+
+      // 🔴 MEASURE THE DELTA, NEVER THE MAP. `invertedSpokes` holds the drawn
+      // orientation of EVERY topic in the season, most of it straight from the
+      // account's seed — on this account 28 of them read `true` before anything
+      // is clicked. An assertion on the map's size therefore passes with the
+      // button unwired, which is exactly how the first version of this scenario
+      // "passed": 28 spokes flipped, 5 rows stored, and nobody the wiser. Only
+      // the spokes whose value CHANGED across the click are the gesture's.
+      const readDrawn = () =>
+        b.evaluate(`JSON.parse(localStorage.getItem('invertedSpokes') || '{}')`);
+      const drawnBefore = await readDrawn();
+      await clickTestId(b, "stance-max", { settleMs: 1500 });
+      const drawnAfter = await readDrawn();
+
+      const changed = eight
+        .map((t) => t.short_title)
+        .filter((title) => !!drawnBefore[title] !== !!drawnAfter[title]);
+      assert(
+        changed.length > 0,
+        `Stance Max changed no spoke on screen, so there is no write to follow and the rest ` +
+          `of this scenario would pass vacuously. Either the eight seeded answers never ` +
+          `reached the page, or every selected spoke was already displaying 3+. The ` +
+          `alternating 1/5 seed above exists to make the second impossible — check it first.`
+      );
+
+      // Fixed, like the sibling authed scenarios: the PUT is fire-and-forget and
+      // the page says nothing either way, so there is no observable condition to
+      // poll for. settleUntil would return at once and prove nothing.
+      await b.sleep(3500);
+
+      const rows = await getServerOrientation(token);
+      assert(
+        Array.isArray(rows) && rows.length > 0,
+        `Stance Max changed ${changed.length} spoke(s) on screen but the server holds ` +
+          `${Array.isArray(rows) ? rows.length : JSON.stringify(rows)} orientation row(s). The ` +
+          `PUT is fire-and-forget, so nothing on screen would have reported this — the flip ` +
+          `simply would not be there on the next device. A null body means the browser was ` +
+          `not actually signed in when it wrote.`
+      );
+
+      // The write must name the topics it touched, and ONLY those: a PUT that
+      // sent the whole map would revert a flip made in another tab or in
+      // Essentials, which is the bug orientationWriter's per-topic rule exists
+      // to prevent. Rows for topics outside the eight are not this run's.
+      const storedTitles = rows.map((r) => titleById.get(r.topic_id)).filter(Boolean);
+      const missing = changed.filter((title) => !storedTitles.includes(title));
+      assert(
+        missing.length === 0,
+        `${missing.length} spoke(s) changed on screen but were never stored: ${missing.join(", ")}. ` +
+          `The write names only the topics the gesture changed, so a topic missing here means ` +
+          `the gesture's own write dropped it.`
+      );
+
+      // Stored values must say what the screen says. `false` is a real stored
+      // value — it records "leave this one upright", a genuine thing to say
+      // about a spoke the seed flips — while the drawn map keeps only the
+      // `true`s, so absence is the match for `false`.
+      const disagreed = rows
+        .map((r) => ({ row: r, title: titleById.get(r.topic_id) }))
+        .filter(({ row, title }) => title && !!drawnAfter[title] !== !!row.inverted);
+      assert(
+        disagreed.length === 0,
+        `the server and the screen disagree about ${disagreed.length} spoke(s): ` +
+          disagreed
+            .map(({ row, title }) => `${title} drawn=${!!drawnAfter[title]} stored=${row.inverted}`)
+            .join(", ") +
+          `. A stored value that contradicts the screen is worse than a missing one — the next ` +
+          `load draws the spoke the way the person flipped it AWAY from.`
+      );
+
+      // The read half. A fresh load must draw what the account holds. This is the
+      // direction that was broken when orientation came from the browser's broker
+      // cache: a new device had nothing to read and drew every spoke upright.
+      // A plain reload, NOT another sign-in: the cookie is already in this profile,
+      // and "the next time they open it" is what the read half has to survive. It
+      // also keeps the scenario to one login — three per run tripped the API's
+      // rate limiter while this was being written.
+      await b.navigate(`${baseUrl}/results`, { settleMs: 12000 });
+      await settleUntil(b, `!!document.querySelector('[data-testid="stance-max"]')`, 15000);
+      const redrawn = await readDrawn();
+
+      const reverted = changed.filter((title) => !!redrawn[title] !== !!drawnAfter[title]);
+      assert(
+        reverted.length === 0,
+        `${reverted.length} of ${changed.length} hand-flipped spoke(s) reverted on reload: ` +
+          `${reverted.join(", ")}. The rows are on the server (checked above), so the write half ` +
+          `is fine and the READ half is what broke — hydration is not laying the stored flips ` +
+          `over the seed. That is the exact shape of the bug that made one person's compass ` +
+          `look different in Compass and in Essentials.`
+      );
+
+      return `${changed.length} spokes flipped by hand, ${storedTitles.length} stored, all redrawn after reload`;
     },
   },
 
@@ -1384,7 +1553,7 @@ const scenarios = [
     async run(b, baseUrl) {
       const creds = loadCredentials();
       if (!creds) throw new Skip("no SMOKE_EMAIL / SMOKE_PASSWORD available");
-      const token = await login(creds);
+      const token = await loginOnce(creds);
       await requireMyLensesApi(token);
 
       const topics = await fetchTopics(baseUrl, 8);

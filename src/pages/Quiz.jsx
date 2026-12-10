@@ -11,7 +11,7 @@ import { isWriteIn } from "../lib/writeIn";
 const QUIZ_STORAGE_KEY = "quiz_progress";
 
 export function Quiz() {
-  const { topics, categories, selectedTopics, setSelectedTopics, answers, setAnswers, writeIns, setWriteIns, invertedSpokes, setInvertedSpokes, initRandomInversions, isLoggedIn } =
+  const { topics, categories, selectedTopics, setSelectedTopics, answers, setAnswers, writeIns, setWriteIns, invertedSpokes, toggleSpokeOrientation, initRandomInversions, isLoggedIn } =
     useCompass();
 
   const [searchParams] = useSearchParams();
@@ -548,12 +548,7 @@ export function Quiz() {
               <RadarChart
                 data={chartData}
                 invertedSpokes={invertedSpokes}
-                onToggleInversion={(topic) =>
-                  setInvertedSpokes((prev) => ({
-                    ...prev,
-                    [topic]: !prev[topic],
-                  }))
-                }
+                onToggleInversion={(topic) => toggleSpokeOrientation(topic)}
               />
             </div>
           </div>
