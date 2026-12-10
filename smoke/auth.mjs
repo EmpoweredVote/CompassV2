@@ -47,6 +47,39 @@ export async function login({ email, password }) {
   return body.access_token;
 }
 
+
+/**
+ * `login` once per process, shared by every scenario that needs a token.
+ *
+ * 🔴 THE AUTH LIMITER IS 10 ATTEMPTS PER 15 MINUTES PER IP (EV-Accounts
+ * `authLimiter` in routes/auth.ts, shared across instances through Redis, so it
+ * really is 10 and not 10 × instances). Every `sharedAccount` scenario signs in
+ * TWICE — once here for the Node-side API calls, once in the browser through
+ * `navigateSignedIn` — so five such scenarios cost ten attempts, the entire
+ * window, and the second run inside fifteen minutes fails at `login failed:
+ * 429` before a single assertion executes. That failure names authentication
+ * and has nothing to do with it, which is the worst shape a smoke failure can
+ * take. Caching the Node half takes a full run from 10 attempts to 6.
+ *
+ * The browser halves cannot be shared: each scenario gets its own Chrome
+ * profile on purpose, so each must present the cookie itself.
+ *
+ * Safe to cache: the access token is good for about an hour and a whole suite
+ * run is minutes. The in-flight promise is stored, not the token, so the guest
+ * lane calling in parallel cannot start a second login; a failure clears the
+ * cache so the next caller genuinely retries.
+ */
+let tokenPromise = null;
+export function loginOnce(creds) {
+  if (!tokenPromise) {
+    tokenPromise = login(creds).catch((err) => {
+      tokenPromise = null;
+      throw err;
+    });
+  }
+  return tokenPromise;
+}
+
 const authed = (token, extra = {}) => ({
   "Content-Type": "application/json",
   Authorization: `Bearer ${token}`,
@@ -71,6 +104,26 @@ export async function putServerAnswer(token, topicId, value) {
 export async function getServerAnswers(token) {
   const res = await fetch(`${API}/compass/answers`, { headers: authed(token) });
   if (!res.ok) throw new Error(`answer read failed: ${res.status}`);
+  return res.json();
+}
+
+/**
+ * The spokes this user has flipped by hand, as GET /compass/orientation
+ * returns them: `[{ topic_id, inverted }]`, snake_case on the wire.
+ *
+ * A row is a standing setting, not an answer — no row means the per-account
+ * seed decides which way that spoke is drawn, which is why `inverted: false`
+ * is a real stored value here and not the same thing as absence.
+ *
+ * There is NO reset helper beside this one, and none is needed:
+ * `resetServerAnswers` already clears orientation server-side (the route does
+ * it deliberately, "so every reset path clears it and no future caller has to
+ * remember"). Do not add a DELETE of your own — see the note where
+ * `clearServerLenses` used to live for what a bespoke reset helper cost.
+ */
+export async function getServerOrientation(token) {
+  const res = await fetch(`${API}/compass/orientation`, { headers: authed(token) });
+  if (!res.ok) throw new Error(`orientation read failed: ${res.status}`);
   return res.json();
 }
 
