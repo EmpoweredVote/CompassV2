@@ -56,6 +56,18 @@ Two properties of that bug shaped this suite:
   lines are held and printed together when it finishes, so the output is in
   finishing order, not file order. Set `SMOKE_CONCURRENCY=1` to get the old
   one-at-a-time run when a failure looks like it might be timing.
+- 🔴 **The auth limiter is 10 attempts per 15 minutes per IP, and a full run
+  costs 6 of them.** EV-Accounts' `authLimiter` is shared across instances
+  through Redis, so the cap is a real 10. Each `sharedAccount` scenario signs in
+  twice — once Node-side for the API calls, once in its browser through
+  `navigateSignedIn` — so five of them once cost ten attempts, the whole window.
+  A second run inside fifteen minutes then died on `login failed: 429` before
+  any assertion ran, naming authentication for what was pure throttling.
+  `loginOnce` in `auth.mjs` now shares the Node-side token process-wide, taking
+  a run to 6. **Keep new signed-in scenarios on `loginOnce`, never `login`**,
+  and remember the browser halves cannot be shared — each scenario has its own
+  profile by design. If signed-in scenarios keep multiplying, the next run is
+  back at the cap and the answer is a second test account, not a longer wait.
 - **Signed-in scenarios never overlap each other.** Scenarios marked
   `sharedAccount: true` all sign in to the one test account and rewrite its
   answers and lenses. They run one after another in a single lane,
@@ -120,6 +132,7 @@ Two properties of that bug shaped this suite:
 | `write-in-survives-the-broker-echo` | A guest can answer in their own words on `/calibrate` — open the card, type, drag it into place — and both the text and its half-step value survive a page load and the broker round trip. |
 | `write-in-reaches-the-server` | A signed-in user's write-in reaches the server *with* `write_in_text`, at a non-integer value. The POST is debounced and fire-and-forget, so losing the text is otherwise silent. |
 | `write-in-placed-by-keyboard` | The same placement with no pointer at all: Shift+Tab out of the editor must land on the handle, and the arrow keys must put the card where the equivalent drag would. Asserts the identical value to the drag scenario. |
+| `authed-orientation-round-trip` | A spoke flipped by hand while signed in reaches the server and is still flipped on the next load. Drives the real Stance Max button, then reads `GET /compass/orientation`. Asserts the **delta** across the click, never the map — see below. |
 
 This table has never listed every scenario; `run.mjs` is the complete list.
 
@@ -176,6 +189,56 @@ hydration failure on the results page; `/calibrate` does not mount
 regression there is actually visible. Pointing this scenario at `/results`
 makes it pass whether the bug is present or not — it was written that way
 first, and the mistake is what surfaced the real, narrower bug.
+
+### Spoke orientation, and why it measures a delta
+
+`authed-orientation-round-trip` covers the one chain no unit test on either side
+of the wire can see: a gesture in the page, a row on the account, and the same
+spokes drawn that way on the next load. `orientationWriter`'s coalescing is
+unit-tested here and the route is unit-tested in EV-Accounts, and both passed
+throughout the week orientation was a per-browser accident — one person's
+compass drawn one way in Compass and the other way in Essentials, stances
+identical. The join is what breaks.
+
+🔴 **Assert the delta across the click, never the size of `invertedSpokes`.**
+That map holds the drawn orientation of *every* topic in the season, most of it
+straight from the account's seed — on the test account 28 of them read `true`
+before anything is clicked. The first version of this scenario asserted the map
+was non-empty and reported *"28 spokes flipped, 5 rows stored"*: it passed, and
+it would have passed with the button unwired. Read the map before and after, and
+work with the spokes whose value changed.
+
+It drives **Stance Max**, not the single-spoke flip. The single flip is
+`onToggleInversion` on ev-ui's chart and carries no `data-testid`, so it cannot
+be driven from this repo; covering it means adding a testid to ev-ui and
+publishing. Stance Max is a real gesture through the identical context path.
+`data-testid="stance-max"` on the button in `CombinedPage.jsx` is the contract —
+keep it when restyling.
+
+Two details that look incidental and are not:
+
+- **The eight seeded answers alternate 1 and 5.** Stance Max flips whatever is
+  *displaying* 1-2, and the displayed value is `inverted ? 6 - val : val` over
+  the account's seed. Seed eight low answers and, on an account whose seed
+  flips them, all eight display 4-5, the click changes nothing, and everything
+  after it passes vacuously.
+- **The compass is seeded into localStorage as well as onto the server.**
+  CombinedPage opens the calibration overlay from an effect the moment it
+  renders with fewer than three answered topics, and that overlay stays shown
+  even as answers change mid-flow. An empty first paint therefore covers the
+  chart for the whole load and the button never appears, however well the
+  server hydrate then works.
+
+The reload is a plain `b.navigate`, not a second `navigateSignedIn`: the cookie
+is already in the profile, "the next time they open it" is what the read half
+has to survive, and three logins a run trips the API's rate limiter (`429
+RATE_LIMIT_EXCEEDED`) when the scenario is being iterated on.
+
+There is no orientation reset helper and none should be added:
+`DELETE /compass/answers/me` clears orientation server-side on purpose, so
+`resetServerAnswers` already gives a clean slate. The scenario asserts the
+account holds **zero** rows after that reset, so a stale row cannot stand in for
+the one the run means to write.
 
 ## Verifying the suite still bites
 
@@ -246,3 +309,24 @@ by ten unit tests, and if only the smoke scenario is failing, read those first.
 `guest-onboarding` passes even with the bug reverted, and that is correct —
 during the overlay every answered topic *is* selected, so nothing gets capped.
 If it starts failing too, the suite has become non-specific.
+
+`authed-orientation-round-trip` was checked on 2026-12-08, one half at a time.
+Both halves have their own assertion, and each failure message names the half
+that broke — that separation is the point of the scenario, so check both:
+
+- Replace `orientationWriterRef.current.write(items)` with nothing in
+  `CompassContext.jsx` (the authed branch of `setSpokeOrientations`) → FAILS
+  with `Stance Max changed 5 spoke(s) on screen but the server holds 0
+  orientation row(s)`. That is the write half.
+- Make the orientation read drop its rows — `if (Object.keys(stored).length >= 0)
+  return;` in the `apiFetch('/compass/orientation')` handler → FAILS with
+  `5 of 5 hand-flipped spoke(s) reverted on reload: …`. That is the read half.
+  Note this one also fails six tests in
+  `src/components/CompassContext.orientation.test.jsx`, which cover the read
+  path properly; if only the smoke scenario is red, read those first.
+
+If either half instead fails at `Stance Max changed no spoke on screen`, the
+gesture stopped registering and the scenario is no longer testing persistence at
+all — fix that before trusting the result. The two most likely causes are the
+calibration overlay covering the chart (seed the compass into localStorage) and
+the alternating 1/5 answers having been "tidied" to uniform values.
