@@ -1,5 +1,7 @@
 # Compass — project notes for Claude
 
+Load the ev-primer skill before writing code; use ev-designer for any UI work.
+
 ## Real data, current code (read before building UI)
 
 Volunteers and designers: build on live public data, never on invented data. Invented data in a
