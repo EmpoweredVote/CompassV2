@@ -21,6 +21,7 @@ import { getQuestionText, parseTensionTitle } from "../util/topic";
 import { TopicTierBadge } from "@empoweredvote/ev-ui";
 import StanceChooser from "./StanceChooser";
 import { isWriteIn, clearsServerCopy } from "../lib/writeIn";
+import { orientationFor, stanceCount } from "../lib/stanceOrientation";
 import {
   DndContext,
   closestCenter,
@@ -1454,8 +1455,8 @@ export default function CalibrationOverlay({ onComplete, onSkip, resumeMode = fa
       const val = answers[topic.short_title];
       if (val == null || val <= 0) continue;
       const isInverted = !!invertedSpokes[topic.short_title];
-      const displayVal = isInverted ? 6 - val : val;
-      if (displayVal < 3) changes[topic.short_title] = val < 3;
+      const next = orientationFor("max", val, stanceCount(topic), isInverted);
+      if (next !== null) changes[topic.short_title] = next;
     }
     if (Object.keys(changes).length > 0) setSpokeOrientations(changes);
   };
@@ -1469,8 +1470,8 @@ export default function CalibrationOverlay({ onComplete, onSkip, resumeMode = fa
       const val = answers[topic.short_title];
       if (val == null || val <= 0) continue;
       const isInverted = !!invertedSpokes[topic.short_title];
-      const displayVal = isInverted ? 6 - val : val;
-      if (displayVal > 3) changes[topic.short_title] = val > 3;
+      const next = orientationFor("min", val, stanceCount(topic), isInverted);
+      if (next !== null) changes[topic.short_title] = next;
     }
     if (Object.keys(changes).length > 0) setSpokeOrientations(changes);
   };

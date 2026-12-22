@@ -29,6 +29,7 @@ import { tierFromDistrictType } from "../hooks/useFilteredPoliticians";
 import { ENTRY_REASONS } from "../lib/calibrationEvents";
 import { getQuestionText, parseTensionTitle } from "../util/topic";
 import { isWriteIn, clearsServerCopy } from "../lib/writeIn";
+import { orientationFor, stanceCount } from "../lib/stanceOrientation";
 import { TopicTierBadge } from "@empoweredvote/ev-ui";
 import {
   DndContext,
@@ -637,8 +638,8 @@ function CombinedPage() {
       const val = answers[topic.short_title];
       if (val == null || val <= 0) continue;
       const isInverted = !!invertedSpokes[topic.short_title];
-      const displayVal = isInverted ? 6 - val : val;
-      if (displayVal < 3) changes[topic.short_title] = val < 3;
+      const next = orientationFor("max", val, stanceCount(topic), isInverted);
+      if (next !== null) changes[topic.short_title] = next;
     }
     if (Object.keys(changes).length > 0) setSpokeOrientations(changes);
   };
@@ -651,8 +652,8 @@ function CombinedPage() {
       const val = answers[topic.short_title];
       if (val == null || val <= 0) continue;
       const isInverted = !!invertedSpokes[topic.short_title];
-      const displayVal = isInverted ? 6 - val : val;
-      if (displayVal > 3) changes[topic.short_title] = val > 3;
+      const next = orientationFor("min", val, stanceCount(topic), isInverted);
+      if (next !== null) changes[topic.short_title] = next;
     }
     if (Object.keys(changes).length > 0) setSpokeOrientations(changes);
   };
